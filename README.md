@@ -125,7 +125,7 @@ paths. Then configure:
 ```powershell
 cmake -S . -B build -A x64 `
   -DLIBOBS_INCLUDE_DIR="C:\obs-studio\libobs" `
-  -DOBS_GENERATED_INCLUDE_DIR="C:\obs-studio\build_x64\libobs\config" `
+  -DOBS_GENERATED_INCLUDE_DIR="C:\obs-studio\build_x64\config" `
   -DLIBOBS_LIBRARY="C:\obs-studio\build_x64\libobs\Release\obs.lib" `
   -DOBS_FRONTEND_API_INCLUDE_DIR="C:\obs-studio\frontend\api" `
   -DOBS_FRONTEND_API_LIBRARY="C:\obs-studio\build_x64\frontend\api\Release\obs-frontend-api.lib" `

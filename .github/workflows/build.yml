@@ -44,7 +44,7 @@ jobs:
             Select-Object -First 1).FullName
           cmake -S . -B build-windows -A x64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON `
             -DLIBOBS_INCLUDE_DIR="$PWD/obs-sdk/libobs" `
-            -DOBS_GENERATED_INCLUDE_DIR="$PWD/obs-sdk/build_x64/libobs/config" `
+            -DOBS_GENERATED_INCLUDE_DIR="$PWD/obs-sdk/build_x64/config" `
             -DLIBOBS_LIBRARY="$PWD/obs-sdk/build_x64/libobs/Release/obs.lib" `
             -DOBS_FRONTEND_API_INCLUDE_DIR="$PWD/obs-sdk/frontend/api" `
             -DOBS_FRONTEND_API_LIBRARY="$PWD/obs-sdk/build_x64/frontend/api/Release/obs-frontend-api.lib" `
