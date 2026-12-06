@@ -48,6 +48,11 @@ buttons:
 The save button is gray while idle, blue while writing a file, and yellow during the grace period.
 The pre-buffer button is blue while buffering and gray while off.
 
+In **Tools → CRR Settings...**, the button location can be switched independently between the
+separate **CRR Controls** dock and OBS's built-in **Controls** dock. A second independent option
+hides OBS's built-in **Start/Stop Replay Buffer** and **Save Replay** buttons; neither option
+changes the other.
+
 OBS frontend hotkeys are registered separately:
 
 - **CRR: Start/Stop RAM pre-buffer**, identifier `crr.toggle_buffer`
@@ -62,6 +67,8 @@ Open **OBS Studio → Tools → CRR Settings...** to configure:
 - Recording output directory
 - Filename format
 - Recording container: Matroska (`.mkv`, default) or MPEG-4 (`.mp4`)
+- CRR button location (separate dock or the built-in OBS Controls dock)
+- Whether to hide OBS's built-in Replay Buffer controls
 - Video bitrate
 - Audio bitrate
 - Keyframe interval

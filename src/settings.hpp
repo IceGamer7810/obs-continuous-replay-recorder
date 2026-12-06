@@ -17,6 +17,8 @@ struct Settings {
 	int video_bitrate = 6000;
 	int audio_bitrate = 160;
 	int keyframe_interval = 2;
+	bool controls_in_obs_dock = false;
+	bool hide_obs_replay_buffer_controls = false;
 };
 
 class SettingsManager {

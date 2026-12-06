@@ -4,11 +4,13 @@
 #include <obs-frontend-api.h>
 
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QFrame>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -32,13 +34,111 @@ struct CrrOutput {
 	obs_hotkey_id save_hotkey = OBS_INVALID_HOTKEY_ID;
 	obs_hotkey_id buffer_hotkey = OBS_INVALID_HOTKEY_ID;
 	QDockWidget *dock = nullptr;
+	QWidget *control_panel = nullptr;
+	QWidget *dock_placeholder = nullptr;
 	QPushButton *buffer_button = nullptr;
 	QPushButton *save_button = nullptr;
 	QLabel *status_label = nullptr;
 	QTimer *refresh_timer = nullptr;
+	QFrame *obs_controls_frame = nullptr;
+	QVBoxLayout *obs_controls_layout = nullptr;
+	QPushButton *obs_replay_buffer_button = nullptr;
+	QPushButton *obs_save_replay_button = nullptr;
+	bool controls_in_obs_dock = false;
+	bool native_controls_captured = false;
+	bool native_replay_buffer_available = false;
+	bool native_controls_hidden = false;
+	bool hide_obs_replay_buffer_controls = false;
 };
 
 static CrrOutput *g_output = nullptr;
+
+static bool crr_resolve_obs_controls(CrrOutput *context)
+{
+	if (!context)
+		return false;
+	auto *window = static_cast<QWidget *>(obs_frontend_get_main_window());
+	if (!window)
+		return false;
+
+	context->obs_controls_frame =
+		window->findChild<QFrame *>("controlsFrame");
+	if (!context->obs_controls_frame)
+		return false;
+	context->obs_controls_layout =
+		context->obs_controls_frame->findChild<QVBoxLayout *>("buttonsVLayout");
+	context->obs_replay_buffer_button =
+		context->obs_controls_frame->findChild<QPushButton *>("replayBufferButton");
+	context->obs_save_replay_button =
+		context->obs_controls_frame->findChild<QPushButton *>("saveReplayButton");
+	return context->obs_controls_layout &&
+	       context->obs_replay_buffer_button &&
+	       context->obs_save_replay_button;
+}
+
+static bool crr_apply_display_preferences(
+	CrrOutput *context, const crr::Settings &settings)
+{
+	if (!crr_resolve_obs_controls(context))
+	{
+		blog(LOG_WARNING,
+		     "[CRR] Could not locate OBS Controls widgets; display preferences were not applied");
+		return false;
+	}
+
+	if (!context->native_controls_captured)
+	{
+		context->native_replay_buffer_available =
+			!context->obs_replay_buffer_button->isHidden();
+		context->native_controls_captured = true;
+	}
+
+	if (settings.controls_in_obs_dock != context->controls_in_obs_dock)
+	{
+		if (settings.controls_in_obs_dock)
+		{
+			if (context->dock->widget() == context->control_panel)
+				context->dock->setWidget(context->dock_placeholder);
+			context->control_panel->setParent(context->obs_controls_frame);
+			const int before_stretch = std::max(
+				0, context->obs_controls_layout->count() - 1);
+			context->obs_controls_layout->insertWidget(
+				before_stretch, context->control_panel);
+			context->control_panel->show();
+			context->dock->toggleViewAction()->setEnabled(false);
+			context->dock->hide();
+		}
+		else
+		{
+			context->obs_controls_layout->removeWidget(context->control_panel);
+			context->control_panel->hide();
+			context->control_panel->setParent(nullptr);
+			context->dock->setWidget(context->control_panel);
+			context->dock->toggleViewAction()->setEnabled(true);
+			context->dock->show();
+		}
+		context->controls_in_obs_dock = settings.controls_in_obs_dock;
+	}
+
+	if (settings.hide_obs_replay_buffer_controls)
+	{
+		context->obs_replay_buffer_button->hide();
+		context->obs_save_replay_button->hide();
+		context->native_controls_hidden = true;
+	}
+	else if (context->native_controls_hidden)
+	{
+		context->obs_replay_buffer_button->setVisible(
+			context->native_replay_buffer_available);
+		context->obs_save_replay_button->setVisible(
+			context->native_replay_buffer_available &&
+			obs_frontend_replay_buffer_active());
+		context->native_controls_hidden = false;
+	}
+	context->hide_obs_replay_buffer_controls =
+		settings.hide_obs_replay_buffer_controls;
+	return true;
+}
 
 static void set_obs_settings(obs_data_t *data, const crr::Settings &settings)
 {
@@ -76,6 +176,19 @@ static void crr_update_controls(CrrOutput *context)
 		return;
 
 	CapturePipeline *pipeline = context->pipeline;
+	if (context->hide_obs_replay_buffer_controls)
+	{
+		if (context->obs_replay_buffer_button)
+		{
+			if (!context->obs_replay_buffer_button->isHidden())
+				context->native_replay_buffer_available = true;
+			context->obs_replay_buffer_button->hide();
+		}
+		if (context->obs_save_replay_button)
+			context->obs_save_replay_button->hide();
+	}
+	if (context->controls_in_obs_dock && context->dock->isVisible())
+		context->dock->hide();
 	const crr::State state = pipeline->state();
 	const bool buffering = pipeline->buffer_enabled();
 	const bool saving = state == crr::State::Recording;
@@ -215,6 +328,8 @@ static bool crr_create_dock(CrrOutput *context)
 	dock->setObjectName("crr-controls");
 	dock->setMinimumWidth(220);
 	auto *panel = new QWidget(dock);
+	context->control_panel = panel;
+	context->dock_placeholder = new QWidget(dock);
 	auto *layout = new QVBoxLayout(panel);
 	layout->setContentsMargins(8, 8, 8, 8);
 	layout->setSpacing(6);
@@ -439,6 +554,19 @@ static void crr_open_settings(void *)
 	keyframe_interval->setValue(settings.keyframe_interval);
 	form->addRow("Keyframe interval:", keyframe_interval);
 
+	auto *controls_in_obs_dock = new QCheckBox(
+		"Place CRR buttons in the OBS Controls dock instead of a separate dock",
+		&dialog);
+	controls_in_obs_dock->setChecked(settings.controls_in_obs_dock);
+	form->addRow("CRR button location:", controls_in_obs_dock);
+
+	auto *hide_obs_replay_buffer_controls = new QCheckBox(
+		"Hide OBS's built-in Replay Buffer and Save Replay buttons",
+		&dialog);
+	hide_obs_replay_buffer_controls->setChecked(
+		settings.hide_obs_replay_buffer_controls);
+	form->addRow("OBS Replay Buffer buttons:", hide_obs_replay_buffer_controls);
+
 	auto *buttons = new QDialogButtonBox(
 		QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
 	form->addRow(buttons);
@@ -472,6 +600,9 @@ static void crr_open_settings(void *)
 	settings.video_bitrate = video_bitrate->value();
 	settings.audio_bitrate = audio_bitrate->value();
 	settings.keyframe_interval = keyframe_interval->value();
+	settings.controls_in_obs_dock = controls_in_obs_dock->isChecked();
+	settings.hide_obs_replay_buffer_controls =
+		hide_obs_replay_buffer_controls->isChecked();
 
 	if (settings.output_directory.empty() ||
 	    settings.filename_format.empty() ||
@@ -483,6 +614,14 @@ static void crr_open_settings(void *)
 		return;
 	}
 	crr::SettingsManager::validate(settings);
+	if (!crr_resolve_obs_controls(g_output))
+	{
+		QMessageBox::critical(
+			parent, "CRR Controls unavailable",
+			"CRR could not locate OBS's Controls panel. The display settings "
+			"were not applied.");
+		return;
+	}
 	std::error_code filesystem_error;
 	std::filesystem::create_directories(settings.output_directory, filesystem_error);
 	if (filesystem_error ||
@@ -498,6 +637,14 @@ static void crr_open_settings(void *)
 		QMessageBox::critical(
 			parent, "Could not save settings",
 			"OBS could not save CRR settings to the current profile.");
+		return;
+	}
+	if (!crr_apply_display_preferences(g_output, settings))
+	{
+		QMessageBox::critical(
+			parent, "Could not apply CRR display settings",
+			"CRR settings were saved, but OBS's Controls panel could not be updated. "
+			"Check the OBS log and restart OBS.");
 		return;
 	}
 	if (!restart_pipeline(g_output, settings))
@@ -594,6 +741,11 @@ bool obs_module_load(void)
 
 	g_output->buffer_hotkey = buffer_hotkey;
 	g_output->save_hotkey = save_hotkey;
+	const crr::Settings display_settings =
+		crr::SettingsManager::load_profile();
+	if (!crr_apply_display_preferences(g_output, display_settings))
+		blog(LOG_WARNING,
+		     "[CRR] Using the separate dock because display preferences could not be applied");
 	blog(LOG_INFO,
 	     "[CRR] Continuous Replay Recorder loaded with buffer and save hotkeys "
 	     "(buffer 0x%llx, save 0x%llx)",
@@ -612,6 +764,12 @@ void obs_module_unload(void)
 			obs_hotkey_unregister(g_output->buffer_hotkey);
 		if (g_output->save_hotkey != OBS_INVALID_HOTKEY_ID)
 			obs_hotkey_unregister(g_output->save_hotkey);
+		if (g_output->controls_in_obs_dock && g_output->control_panel)
+		{
+			g_output->obs_controls_layout->removeWidget(g_output->control_panel);
+			delete g_output->control_panel;
+			g_output->control_panel = nullptr;
+		}
 		obs_frontend_remove_dock("crr-controls");
 		if (g_output->output && obs_output_active(g_output->output))
 			obs_output_stop(g_output->output);

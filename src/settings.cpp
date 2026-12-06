@@ -57,6 +57,8 @@ Settings SettingsManager::load_profile()
 	config_set_default_int(profile, "CRR", "VideoBitrate", 6000);
 	config_set_default_int(profile, "CRR", "AudioBitrate", 160);
 	config_set_default_int(profile, "CRR", "KeyframeInterval", 2);
+	config_set_default_bool(profile, "CRR", "ControlsInObsDock", false);
+	config_set_default_bool(profile, "CRR", "HideObsReplayBufferControls", false);
 
 	result.pre_buffer_seconds = config_get_double(profile, "CRR", "PreBufferSeconds");
 	result.grace_seconds = config_get_double(profile, "CRR", "GraceSeconds");
@@ -70,6 +72,10 @@ Settings SettingsManager::load_profile()
 	result.audio_bitrate = static_cast<int>(config_get_int(profile, "CRR", "AudioBitrate"));
 	result.keyframe_interval = static_cast<int>(
 		config_get_int(profile, "CRR", "KeyframeInterval"));
+	result.controls_in_obs_dock =
+		config_get_bool(profile, "CRR", "ControlsInObsDock");
+	result.hide_obs_replay_buffer_controls =
+		config_get_bool(profile, "CRR", "HideObsReplayBufferControls");
 	validate(result);
 	return result;
 }
@@ -89,6 +95,9 @@ bool SettingsManager::save_profile(Settings settings)
 	config_set_int(profile, "CRR", "VideoBitrate", settings.video_bitrate);
 	config_set_int(profile, "CRR", "AudioBitrate", settings.audio_bitrate);
 	config_set_int(profile, "CRR", "KeyframeInterval", settings.keyframe_interval);
+	config_set_bool(profile, "CRR", "ControlsInObsDock", settings.controls_in_obs_dock);
+	config_set_bool(profile, "CRR", "HideObsReplayBufferControls",
+			 settings.hide_obs_replay_buffer_controls);
 	return config_save(profile) == CONFIG_SUCCESS;
 }
 
