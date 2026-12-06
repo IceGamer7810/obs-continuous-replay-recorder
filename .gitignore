@@ -1,0 +1,11 @@
+/build*/
+/.cache/
+/out/
+*.o
+*.obj
+*.so
+*.dll
+*.dylib
+*.pdb
+*.exe
+*.mkv
