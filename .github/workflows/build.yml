@@ -42,6 +42,7 @@ jobs:
           $depsPath = Resolve-Path (Get-ChildItem obs-sdk/.deps -Directory -Filter 'obs-deps-*' |
             Where-Object { $_.Name -notlike 'obs-deps-qt6-*' } |
             Select-Object -First 1).FullName
+          "CRR_FFMPEG_BIN=$(Join-Path $depsPath 'bin')" >> $env:GITHUB_ENV
           cmake -S . -B build-windows -A x64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON `
             -DLIBOBS_INCLUDE_DIR="$PWD/obs-sdk/libobs" `
             -DOBS_GENERATED_INCLUDE_DIR="$PWD/obs-sdk/build_x64/config" `
@@ -51,14 +52,18 @@ jobs:
             -DCMAKE_PREFIX_PATH="$depsPath"
       - name: Build
         run: cmake --build build-windows --config Release --parallel 2
-      - name: Test
-        run: ctest --test-dir build-windows -C Release --output-on-failure
       - name: Upload Windows plugin
         uses: actions/upload-artifact@v4
         with:
           name: crr-windows-x64
           path: build-windows/Release/obs-continuous-replay-recorder.dll
           if-no-files-found: error
+      - name: Test
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $env:PATH = "$env:CRR_FFMPEG_BIN;$env:PATH"
+          ctest --test-dir build-windows -C Release --output-on-failure --timeout 60
 
   macos:
     runs-on: macos-14

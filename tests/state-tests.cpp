@@ -40,9 +40,10 @@ int main()
 	assert(machine.start_recording(2000));
 	assert(machine.state() == State::Recording);
 	assert(machine.buffer().snapshot().size() == 1);
-	machine.grace_buffer().add(make_packet(Packet::Type::Audio, 3000));
 	assert(machine.stop_recording(4000));
 	assert(machine.state() == State::Grace);
+	assert(machine.grace_buffer().packet_count() == 0);
+	machine.grace_buffer().add(make_packet(Packet::Type::Audio, 3000));
 	machine.grace_buffer().add(make_packet(Packet::Type::Audio, 5000));
 	assert(machine.grace_buffer().packet_count() == 2);
 	assert(machine.resume_recording(5000));

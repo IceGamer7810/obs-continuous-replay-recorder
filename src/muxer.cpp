@@ -65,6 +65,11 @@ bool Muxer::open(const std::string &path)
 void Muxer::set_video_extra(const uint8_t *data, size_t size)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
+	if (size == 0)
+	{
+		video_extra_.clear();
+		return;
+	}
 	video_extra_.assign(data, data + size);
 	if (video_stream_)
 	{
@@ -82,6 +87,11 @@ void Muxer::set_video_extra(const uint8_t *data, size_t size)
 void Muxer::set_audio_extra(const uint8_t *data, size_t size)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
+	if (size == 0)
+	{
+		audio_extra_.clear();
+		return;
+	}
 	audio_extra_.assign(data, data + size);
 	if (audio_stream_)
 	{

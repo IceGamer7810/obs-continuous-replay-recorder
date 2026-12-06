@@ -141,6 +141,11 @@ if(BUILD_TESTING)
 		tests/state-tests.cpp
 		src/recorder-state.cpp)
 	target_include_directories(crr-state-tests PRIVATE src)
+	if(MSVC)
+		target_compile_options(crr-state-tests PRIVATE /UNDEBUG)
+	else()
+		target_compile_options(crr-state-tests PRIVATE -UNDEBUG)
+	endif()
 	add_test(NAME crr-state-tests COMMAND crr-state-tests)
 
 	find_program(FFPROBE_EXECUTABLE ffprobe)
@@ -148,6 +153,11 @@ if(BUILD_TESTING)
 		tests/mux-tests.cpp
 		src/muxer.cpp)
 	target_include_directories(crr-mux-tests PRIVATE src)
+	if(MSVC)
+		target_compile_options(crr-mux-tests PRIVATE /UNDEBUG)
+	else()
+		target_compile_options(crr-mux-tests PRIVATE -UNDEBUG)
+	endif()
 	target_link_libraries(crr-mux-tests PRIVATE crr-ffmpeg)
 	if(FFPROBE_EXECUTABLE)
 		target_compile_definitions(crr-mux-tests PRIVATE

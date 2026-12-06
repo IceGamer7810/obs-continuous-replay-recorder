@@ -21,7 +21,13 @@ int main()
 
 	Muxer muxer;
 	assert(muxer.open(path));
-	muxer.set_video_extra(nullptr, 0);
+	const uint8_t video_extra[] = {
+		0x01, 0x64, 0x00, 0x1f, 0xff, 0xe1, 0x00, 0x04,
+		0x67, 0x64, 0x00, 0x1f, 0x01, 0x00, 0x02, 0x68, 0xee,
+	};
+	const uint8_t audio_extra[] = {0x11, 0x90};
+	muxer.set_video_extra(video_extra, sizeof(video_extra));
+	muxer.set_audio_extra(audio_extra, sizeof(audio_extra));
 	std::vector<Packet> packets;
 	Packet video;
 	video.type = Packet::Type::Video;
@@ -42,7 +48,11 @@ int main()
 	audio.data.assign(32, 0);
 	packets.push_back(audio);
 
-	assert(muxer.initialize_streams(packets, 320, 240, 30, 2, 48000));
+	if (!muxer.initialize_streams(packets, 320, 240, 30, 2, 48000))
+	{
+		fprintf(stderr, "initialize_streams failed: %s\n", muxer.last_error().c_str());
+		return 1;
+	}
 	for (int i = 0; i < 30; ++i)
 	{
 		Packet frame = video;
