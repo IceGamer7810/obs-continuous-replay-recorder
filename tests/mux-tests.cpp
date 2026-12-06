@@ -13,10 +13,8 @@ extern "C" {
 
 using namespace crr;
 
-int main()
+static bool write_test_file(const std::string &path, const std::string &container)
 {
-	std::string path = (std::filesystem::temp_directory_path() /
-			    "crr-mux-test.mkv").string();
 	std::remove(path.c_str());
 
 	Muxer muxer;
@@ -50,8 +48,9 @@ int main()
 
 	if (!muxer.initialize_streams(packets, 320, 240, 30, 2, 48000))
 	{
-		fprintf(stderr, "initialize_streams failed: %s\n", muxer.last_error().c_str());
-		return 1;
+		fprintf(stderr, "%s initialize_streams failed: %s\n",
+			container.c_str(), muxer.last_error().c_str());
+		return false;
 	}
 	for (int i = 0; i < 30; ++i)
 	{
@@ -59,16 +58,31 @@ int main()
 		frame.pts = i * 3000;
 		frame.dts = i * 3000;
 		frame.keyframe = i == 0;
-		assert(muxer.write(frame));
+		if (!muxer.write(frame))
+		{
+			fprintf(stderr, "%s video write failed: %s\n",
+				container.c_str(), muxer.last_error().c_str());
+			return false;
+		}
 		if (i % 2 == 0)
 		{
 			Packet sound = audio;
 			sound.pts = i * 1024;
 			sound.dts = i * 1024;
-			assert(muxer.write(sound));
+			if (!muxer.write(sound))
+			{
+				fprintf(stderr, "%s audio write failed: %s\n",
+					container.c_str(), muxer.last_error().c_str());
+				return false;
+			}
 		}
 	}
-	assert(muxer.finalize());
+	if (!muxer.finalize())
+	{
+		fprintf(stderr, "%s finalize failed: %s\n",
+			container.c_str(), muxer.last_error().c_str());
+		return false;
+	}
 	assert(std::filesystem::exists(path));
 	assert(std::filesystem::file_size(path) > 0);
 
@@ -79,5 +93,15 @@ int main()
 	avformat_close_input(&probe);
 
 	std::remove(path.c_str());
+	return true;
+}
+
+int main()
+{
+	const auto temp = std::filesystem::temp_directory_path();
+	if (!write_test_file((temp / "crr-mux-test.mkv").string(), "mkv"))
+		return 1;
+	if (!write_test_file((temp / "crr-mux-test.mp4").string(), "mp4"))
+		return 1;
 	return 0;
 }

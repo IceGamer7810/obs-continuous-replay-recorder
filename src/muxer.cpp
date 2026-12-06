@@ -7,8 +7,9 @@ extern "C" {
 }
 
 #include <filesystem>
-#include <sstream>
 #include <cstring>
+#include <limits>
+#include <sstream>
 
 namespace crr {
 
@@ -19,7 +20,7 @@ Muxer::~Muxer()
 	close();
 }
 
-bool Muxer::open(const std::string &path)
+bool Muxer::open(const std::string &path, const std::string &container_format)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
 	if (format_context_)
@@ -38,13 +39,16 @@ bool Muxer::open(const std::string &path)
 		std::filesystem::create_directories(fs_path.parent_path());
 
 	avformat_network_init();
+	const char *format_name =
+		container_format == "mkv" ? "matroska" : container_format.c_str();
 	int ret = avformat_alloc_output_context2(
-		&format_context_, nullptr, "matroska", path_.c_str());
+		&format_context_, nullptr, format_name, path_.c_str());
 	if (ret < 0 || !format_context_)
 	{
 		char errbuf[AV_ERROR_MAX_STRING_SIZE] = {};
 		av_strerror(ret, errbuf, sizeof(errbuf));
-		error_ = std::string("cannot allocate MKV output: ") + errbuf;
+		error_ = std::string("cannot allocate ") + container_format +
+			 " output: " + errbuf;
 		return false;
 	}
 
@@ -195,7 +199,7 @@ bool Muxer::initialize_streams(const std::vector<Packet> &packets,
 	{
 		char errbuf[AV_ERROR_MAX_STRING_SIZE] = {};
 		av_strerror(ret, errbuf, sizeof(errbuf));
-		error_ = std::string("cannot write MKV header: ") + errbuf;
+		error_ = std::string("cannot write container header: ") + errbuf;
 		return false;
 	}
 	header_written_ = true;
@@ -264,7 +268,7 @@ bool Muxer::write(const Packet &packet)
 		{
 			char errbuf[AV_ERROR_MAX_STRING_SIZE] = {};
 			av_strerror(ret, errbuf, sizeof(errbuf));
-			error_ = std::string("cannot write MKV header: ") + errbuf;
+			error_ = std::string("cannot write container header: ") + errbuf;
 			return false;
 		}
 		header_written_ = true;
@@ -276,7 +280,8 @@ bool Muxer::write(const Packet &packet)
 		error_ = "memory allocation failure while creating packet";
 		return false;
 	}
-	if (av_new_packet(av_packet, av_packet->size) < 0)
+	if (packet.data.size() > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+	    av_new_packet(av_packet, static_cast<int>(packet.data.size())) < 0)
 	{
 		error_ = "memory allocation failure while copying packet";
 		av_packet_free(&av_packet);

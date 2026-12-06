@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(CTest)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 add_library(crr-ffmpeg INTERFACE)
 
@@ -69,6 +70,20 @@ find_library(LIBOBS_LIBRARY
 		"$ENV{OBS_SDK_DIR}/bin/64bit"
 		"$ENV{OBS_LIB_DIR}")
 
+find_path(OBS_FRONTEND_API_INCLUDE_DIR
+	NAMES obs-frontend-api.h
+	HINTS
+		"$ENV{OBS_FRONTEND_API_INCLUDE_DIR}"
+		"${OBS_SDK_DIR}/frontend/api"
+		"${LIBOBS_INCLUDE_DIR}/obs")
+
+find_library(OBS_FRONTEND_API_LIBRARY
+	NAMES obs-frontend-api
+	HINTS
+		"$ENV{OBS_SDK_DIR}/lib"
+		"$ENV{OBS_SDK_DIR}/bin/64bit"
+		"$ENV{OBS_LIB_DIR}")
+
 if(NOT LIBOBS_INCLUDE_DIR)
 	message(FATAL_ERROR
 		"OBS development headers not found. Install OBS Studio development files "
@@ -90,6 +105,12 @@ if(NOT LIBOBS_LIBRARY)
 	endif()
 endif()
 
+if(NOT OBS_FRONTEND_API_INCLUDE_DIR OR NOT OBS_FRONTEND_API_LIBRARY)
+	message(FATAL_ERROR
+		"OBS frontend API headers/library not found. Set "
+		"OBS_FRONTEND_API_INCLUDE_DIR and OBS_FRONTEND_API_LIBRARY.")
+endif()
+
 add_library(obs-continuous-replay-recorder MODULE
 	src/plugin-main.cpp
 	src/capture-pipeline.cpp
@@ -107,6 +128,7 @@ target_include_directories(obs-continuous-replay-recorder PRIVATE
 	"${LIBOBS_INCLUDE_DIR}/obs"
 	"${OBS_GENERATED_INCLUDE_DIR}"
 	"${OBS_FRONTEND_API_INCLUDE_DIR}")
+target_link_libraries(obs-continuous-replay-recorder PRIVATE Qt6::Widgets)
 
 if(LIBOBS_LIBRARY)
 	target_link_libraries(obs-continuous-replay-recorder PRIVATE
@@ -118,14 +140,8 @@ else()
 		crr-ffmpeg)
 endif()
 
-if(OBS_FRONTEND_API_LIBRARY)
-	target_link_libraries(obs-continuous-replay-recorder PRIVATE
-		"${OBS_FRONTEND_API_LIBRARY}")
-elseif(WIN32)
-	message(FATAL_ERROR
-		"OBS frontend API import library was not found. Set "
-		"OBS_FRONTEND_API_LIBRARY to obs-frontend-api.lib.")
-endif()
+target_link_libraries(obs-continuous-replay-recorder PRIVATE
+	"${OBS_FRONTEND_API_LIBRARY}")
 
 if(WIN32)
 	target_compile_definitions(obs-continuous-replay-recorder PRIVATE UNICODE _UNICODE)

@@ -19,7 +19,7 @@ public:
 	Muxer();
 	~Muxer();
 
-	bool open(const std::string &path);
+	bool open(const std::string &path, const std::string &container_format = "mkv");
 	void set_video_extra(const uint8_t *data, size_t size);
 	void set_audio_extra(const uint8_t *data, size_t size);
 	bool initialize_streams(const std::vector<Packet> &packets,

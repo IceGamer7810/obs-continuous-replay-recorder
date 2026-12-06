@@ -220,7 +220,7 @@ bool CapturePipeline::start_recording()
 	if (state_machine_.state() != State::Buffering)
 		return false;
 	const std::string path = SettingsManager::make_filename(settings_);
-	if (!muxer_.open(path))
+	if (!muxer_.open(path, settings_.container_format))
 	{
 		state_machine_.set_error();
 		status_ = "ERROR: " + muxer_.last_error();

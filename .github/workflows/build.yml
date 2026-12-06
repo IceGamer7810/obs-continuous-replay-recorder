@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake g++ libobs-dev libavformat-dev libavcodec-dev libavutil-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libobs-dev libavformat-dev libavcodec-dev libavutil-dev qt6-base-dev
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       - name: Build
@@ -42,6 +42,8 @@ jobs:
           $depsPath = Resolve-Path (Get-ChildItem obs-sdk/.deps -Directory -Filter 'obs-deps-*' |
             Where-Object { $_.Name -notlike 'obs-deps-qt6-*' } |
             Select-Object -First 1).FullName
+          $qtDepsPath = Resolve-Path (Get-ChildItem obs-sdk/.deps -Directory -Filter 'obs-deps-qt6-*' |
+            Select-Object -First 1).FullName
           "CRR_FFMPEG_BIN=$(Join-Path $depsPath 'bin')" >> $env:GITHUB_ENV
           cmake -S . -B build-windows -A x64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON `
             -DLIBOBS_INCLUDE_DIR="$PWD/obs-sdk/libobs" `
@@ -49,7 +51,7 @@ jobs:
             -DLIBOBS_LIBRARY="$PWD/obs-sdk/build_x64/libobs/Release/obs.lib" `
             -DOBS_FRONTEND_API_INCLUDE_DIR="$PWD/obs-sdk/frontend/api" `
             -DOBS_FRONTEND_API_LIBRARY="$PWD/obs-sdk/build_x64/frontend/api/Release/obs-frontend-api.lib" `
-            -DCMAKE_PREFIX_PATH="$depsPath"
+            -DCMAKE_PREFIX_PATH="$depsPath;$qtDepsPath"
       - name: Build
         run: cmake --build build-windows --config Release --parallel 2
       - name: Upload Windows plugin

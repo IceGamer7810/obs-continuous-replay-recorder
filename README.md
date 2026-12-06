@@ -44,19 +44,25 @@ Press behavior:
 
 ## Settings
 
-The CRR output properties provide:
+Open **OBS Studio → Tools → CRR Settings...** to configure:
 
 - Pre-buffer duration, default 10 seconds
 - Resume grace period, default 3 seconds
 - Recording output directory
 - Filename format
-- MKV is the fixed container
+- Recording container: Matroska (`.mkv`, default) or MPEG-4 (`.mp4`)
 - Video bitrate
 - Audio bitrate
 - Keyframe interval
 
+Settings are stored in the active OBS profile and applied by safely restarting
+the encoding pipeline while CRR is buffering. The dialog is unavailable during
+recording or the resume grace period, to avoid interrupting an open recording.
+The output format can be selected as Matroska (`.mkv`, default) or MPEG-4
+(`.mp4`).
+
 Filename format tokens are `%yyyy`, `%MM`, `%dd`, `%HH`, `%mm`, and `%ss`.
-If a name does not end in `.mkv`, `.mkv` is appended automatically.
+The selected container's extension is added automatically.
 
 ## Architecture and muxer choice
 
@@ -65,9 +71,8 @@ If a name does not end in `.mkv`, `.mkv` is appended automatically.
 - `RecorderStateMachine` owns the thread-safe BUFFERING, RECORDING, GRACE, FINALIZING, and ERROR
   transitions.
 - `PacketBuffer` uses bounded packet count and memory limits and evicts old packets continuously.
-- `Muxer` uses FFmpeg/libavformat to create and keep a Matroska muxer open through the grace
-  period. FFmpeg is used rather than an incomplete custom container writer because it produces
-  valid element indexes/cues and independently playable files.
+- `Muxer` uses FFmpeg/libavformat to create and keep the selected Matroska or MPEG-4 muxer open
+  through the grace period. FFmpeg is used rather than an incomplete custom container writer.
 - Disk writes occur in the producer/worker side rather than the OBS hotkey callback.
 
 ## Dependencies
@@ -75,6 +80,7 @@ If a name does not end in `.mkv`, `.mkv` is appended automatically.
 - C++17 or newer
 - CMake 3.20 or newer
 - OBS Studio 33.0.3 or an compatible libobs SDK
+- Qt 6 Widgets and the OBS frontend API
 - FFmpeg development libraries: `libavformat`, `libavcodec`, `libavutil`
 
 ## Linux build
@@ -83,7 +89,7 @@ Ubuntu/Debian packages:
 
 ```bash
 sudo apt-get update
-sudo apt-get install cmake g++ libobs-dev \
+sudo apt-get install cmake g++ libobs-dev qt6-base-dev \
   libavformat-dev libavcodec-dev libavutil-dev
 ```
 
