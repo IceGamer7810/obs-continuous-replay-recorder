@@ -13,7 +13,6 @@
 #include <QFrame>
 #include <QFormLayout>
 #include <QHBoxLayout>
-#include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -38,7 +37,6 @@ struct CrrOutput {
 	QWidget *dock_placeholder = nullptr;
 	QPushButton *buffer_button = nullptr;
 	QPushButton *save_button = nullptr;
-	QLabel *status_label = nullptr;
 	QTimer *refresh_timer = nullptr;
 	QFrame *obs_controls_frame = nullptr;
 	QVBoxLayout *obs_controls_layout = nullptr;
@@ -172,7 +170,7 @@ static bool restart_pipeline(CrrOutput *context, const crr::Settings &settings)
 static void crr_update_controls(CrrOutput *context)
 {
 	if (!context || !context->pipeline || !context->buffer_button ||
-	    !context->save_button || !context->status_label)
+	    !context->save_button)
 		return;
 
 	CapturePipeline *pipeline = context->pipeline;
@@ -234,33 +232,6 @@ static void crr_update_controls(CrrOutput *context)
 	const bool save_action_available = saving || grace ||
 		(buffering && pipeline->can_start_recording());
 	context->save_button->setEnabled(save_action_available);
-
-	if (!buffering && !saving && !grace)
-	{
-		context->status_label->setText("CRR buffer is off");
-	}
-	else if (grace)
-	{
-		context->status_label->setText(
-			"Save is paused. Resume before the grace period expires.");
-	}
-	else if (saving)
-	{
-		context->status_label->setText(buffering
-			? "Saving to file; RAM pre-buffer remains on."
-			: "Saving to file; RAM pre-buffer is off.");
-	}
-	else
-	{
-		const double elapsed = std::min(
-			pipeline->buffered_seconds(), pipeline->pre_buffer_seconds());
-		const QString progress = QString("RAM pre-buffer: %1 / %2 seconds")
-			.arg(elapsed, 0, 'f', 1)
-			.arg(pipeline->pre_buffer_seconds(), 0, 'f', 1);
-		context->status_label->setText(pipeline->can_start_recording()
-			? progress + "\nReady to save (current partial buffer is included)."
-			: progress + "\nWaiting for the first video keyframe.");
-	}
 }
 
 static void crr_toggle_buffer(CrrOutput *context)
@@ -336,13 +307,10 @@ static bool crr_create_dock(CrrOutput *context)
 
 	context->buffer_button = new QPushButton(panel);
 	context->save_button = new QPushButton(panel);
-	context->status_label = new QLabel(panel);
-	context->status_label->setWordWrap(true);
 	context->buffer_button->setMinimumHeight(36);
 	context->save_button->setMinimumHeight(36);
 	layout->addWidget(context->buffer_button);
 	layout->addWidget(context->save_button);
-	layout->addWidget(context->status_label);
 	layout->addStretch(1);
 	dock->setWidget(panel);
 
