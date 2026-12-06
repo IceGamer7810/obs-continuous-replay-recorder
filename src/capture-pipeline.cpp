@@ -34,36 +34,71 @@ bool CapturePipeline::create_encoders()
 {
 	if (!output_)
 		return false;
+	if (!settings_.recording_config_error.empty())
+	{
+		set_status(settings_.recording_config_error);
+		blog(LOG_ERROR, "[CRR] %s", settings_.recording_config_error.c_str());
+		has_error_.store(true);
+		return false;
+	}
 
-	obs_data_t *video_settings = obs_data_create();
-	obs_data_set_int(video_settings, "bitrate", settings_.video_bitrate);
-	obs_data_set_string(video_settings, "rate_control", "CBR");
-	obs_data_set_int(video_settings, "keyint_sec", settings_.keyframe_interval);
-	obs_data_set_bool(video_settings, "bframes", true);
+	obs_data_t *video_settings =
+		obs_data_create_from_json(settings_.video_encoder_settings.c_str());
+	if (!video_settings)
+	{
+		set_status("Could not read OBS video encoder settings");
+		has_error_.store(true);
+		blog(LOG_ERROR, "[CRR] Could not parse OBS video encoder settings");
+		return false;
+	}
 
 	video_encoder_ = obs_video_encoder_create(
-		"obs_x264", "CRR video encoder", video_settings, nullptr);
+		settings_.video_encoder_id.c_str(), "CRR video encoder",
+		video_settings, nullptr);
 	obs_data_release(video_settings);
 	if (!video_encoder_)
 	{
 		set_status("Encoder initialization failed");
 		has_error_.store(true);
-		blog(LOG_ERROR, "[CRR] Could not create obs_x264 encoder");
+		blog(LOG_ERROR, "[CRR] Could not create OBS recording video encoder '%s'",
+		     settings_.video_encoder_id.c_str());
 		return false;
 	}
 
 	obs_encoder_set_video(video_encoder_, obs_get_video());
+	if (settings_.video_scale_width && settings_.video_scale_height)
+	{
+		obs_encoder_set_scaled_size(video_encoder_,
+					    settings_.video_scale_width,
+					    settings_.video_scale_height);
+		if (settings_.video_scale_type >= OBS_SCALE_DISABLE &&
+		    settings_.video_scale_type <= OBS_SCALE_AREA)
+			obs_encoder_set_gpu_scale_type(
+				video_encoder_,
+				static_cast<obs_scale_type>(settings_.video_scale_type));
+	}
 
-	obs_data_t *audio_settings = obs_data_create();
-	obs_data_set_int(audio_settings, "bitrate", settings_.audio_bitrate);
+	obs_data_t *audio_settings =
+		obs_data_create_from_json(settings_.audio_encoder_settings.c_str());
+	if (!audio_settings)
+	{
+		set_status("Could not read OBS audio encoder settings");
+		has_error_.store(true);
+		blog(LOG_ERROR, "[CRR] Could not parse OBS audio encoder settings");
+		obs_encoder_release(video_encoder_);
+		video_encoder_ = nullptr;
+		return false;
+	}
 	audio_encoder_ = obs_audio_encoder_create(
-		"ffmpeg_aac", "CRR audio encoder", audio_settings, 0, nullptr);
+		settings_.audio_encoder_id.c_str(), "CRR audio encoder",
+		audio_settings, settings_.audio_mixer_index, nullptr);
 	obs_data_release(audio_settings);
 	if (!audio_encoder_)
 	{
 		set_status("Encoder initialization failed");
 		has_error_.store(true);
-		blog(LOG_ERROR, "[CRR] Could not create ffmpeg_aac encoder");
+		blog(LOG_ERROR, "[CRR] Could not create OBS recording audio encoder '%s'",
+		     settings_.audio_encoder_id.c_str());
 		obs_encoder_release(video_encoder_);
 		video_encoder_ = nullptr;
 		return false;
@@ -71,8 +106,10 @@ bool CapturePipeline::create_encoders()
 	obs_encoder_set_audio(audio_encoder_, obs_get_audio());
 
 	obs_output_set_video_encoder(output_, video_encoder_);
-	obs_output_set_audio_encoder(output_, audio_encoder_, 0);
-	obs_output_set_mixers(output_, 1);
+	obs_output_set_audio_encoder(
+		output_, audio_encoder_, settings_.audio_mixer_index);
+	obs_output_set_mixers(
+		output_, static_cast<uint32_t>(1U << settings_.audio_mixer_index));
 	obs_output_set_media(output_, obs_get_video(), obs_get_audio());
 	return true;
 }
@@ -93,6 +130,8 @@ bool CapturePipeline::start()
 
 	running_.store(true);
 	buffer_enabled_.store(true);
+	save_pending_.store(false);
+	recording_paused_.store(false);
 	stop_requested_.store(false);
 	worker_ = std::thread(&CapturePipeline::packet_worker, this);
 	timer_ = std::thread(&CapturePipeline::timer_loop, this);
@@ -109,6 +148,8 @@ bool CapturePipeline::start()
 		if (timer_.joinable())
 			timer_.join();
 		buffer_enabled_.store(false);
+		save_pending_.store(false);
+		recording_paused_.store(false);
 		state_machine_.stop_buffering();
 		return false;
 	}
@@ -168,27 +209,33 @@ void CapturePipeline::enqueue_packet(const encoder_packet &packet)
 
 void CapturePipeline::process_packet(const Packet &packet)
 {
-	State state = state_machine_.state();
-	if (state == State::Buffering)
 	{
-		if (buffer_enabled_.load())
-			state_machine_.buffer().add(packet);
-	}
-	else if (state == State::Recording)
-	{
-		if (!muxer_.write(packet))
+		std::lock_guard<std::mutex> lock(packet_processing_mutex_);
+		const State state = state_machine_.state();
+		if (state == State::Buffering)
 		{
-			state_machine_.set_error();
-			const std::string error = "ERROR: " + muxer_.last_error();
-			set_status(error);
-			blog(LOG_ERROR, "[CRR] %s", error.c_str());
-			has_error_.store(true);
+			if (buffer_enabled_.load())
+				state_machine_.buffer().add(packet);
 		}
-		if (buffer_enabled_.load())
-			state_machine_.buffer().add(packet);
+		else if (state == State::Recording)
+		{
+			if (!muxer_.write(packet))
+			{
+				state_machine_.set_error();
+				const std::string error = "ERROR: " + muxer_.last_error();
+				set_status(error);
+				blog(LOG_ERROR, "[CRR] %s", error.c_str());
+				has_error_.store(true);
+			}
+			if (buffer_enabled_.load())
+				state_machine_.buffer().add(packet);
+		}
+		else if (state == State::Grace)
+			state_machine_.grace_buffer().add(packet);
 	}
-	else if (state == State::Grace)
-		state_machine_.grace_buffer().add(packet);
+	if (state_machine_.buffer().has_video_keyframe() &&
+	    save_pending_.exchange(false))
+		begin_recording();
 }
 
 void CapturePipeline::packet_worker()
@@ -241,9 +288,45 @@ void CapturePipeline::timer_loop()
 
 bool CapturePipeline::start_recording()
 {
-	if (!buffer_enabled_.load() || !can_start_recording())
+	if (!buffer_enabled_.load() ||
+	    state_machine_.state() != State::Buffering)
+		return false;
+	{
+		std::lock_guard<std::mutex> lock(packet_processing_mutex_);
+		if (save_pending_.exchange(false))
+		{
+			set_status("BUFFERING");
+			return true;
+		}
+		if (!state_machine_.buffer().has_video_keyframe())
+		{
+			save_pending_.store(true);
+			set_status("Waiting for video keyframe");
+			blog(LOG_INFO,
+			     "[CRR] Save requested; it will begin when the next video keyframe is buffered");
+			return true;
+		}
+	}
+	return begin_recording();
+}
+
+bool CapturePipeline::begin_recording()
+{
+	std::lock_guard<std::mutex> lock(recording_start_mutex_);
+	std::lock_guard<std::mutex> packet_lock(packet_processing_mutex_);
+	if (!buffer_enabled_.load() ||
+	    state_machine_.state() != State::Buffering)
 		return false;
 	const std::string path = SettingsManager::make_filename(settings_);
+	if (path.empty())
+	{
+		set_status(settings_.recording_config_error.empty()
+				   ? "OBS recording output configuration is invalid"
+				   : settings_.recording_config_error);
+		blog(LOG_ERROR, "[CRR] %s", status().c_str());
+		has_error_.store(true);
+		return false;
+	}
 	if (!muxer_.open(path, settings_.container_format))
 	{
 		state_machine_.set_error();
@@ -270,8 +353,10 @@ bool CapturePipeline::start_recording()
 	auto buffered = state_machine_.buffer().snapshot();
 	video_t *video = obs_output_video(output_);
 	audio_t *audio = obs_output_audio(output_);
-	uint32_t width = video ? video_output_get_width(video) : 1920;
-	uint32_t height = video ? video_output_get_height(video) : 1080;
+	uint32_t width = video_encoder_ ? obs_encoder_get_width(video_encoder_)
+					: (video ? video_output_get_width(video) : 1920);
+	uint32_t height = video_encoder_ ? obs_encoder_get_height(video_encoder_)
+					 : (video ? video_output_get_height(video) : 1080);
 	const video_output_info *video_info =
 		video ? video_output_get_info(video) : nullptr;
 	uint32_t fps = video_info ? video_info->fps_num : 30;
@@ -282,7 +367,9 @@ bool CapturePipeline::start_recording()
 				       static_cast<int>(height),
 				       static_cast<int>(fps),
 				       static_cast<int>(audio_channels),
-				       static_cast<int>(sample_rate)))
+				       static_cast<int>(sample_rate),
+				       settings_.video_codec,
+				       settings_.audio_codec))
 	{
 		state_machine_.set_error();
 		const std::string error = "ERROR: " + muxer_.last_error();
@@ -314,6 +401,7 @@ bool CapturePipeline::start_recording()
 
 bool CapturePipeline::stop_recording()
 {
+	std::lock_guard<std::mutex> packet_lock(packet_processing_mutex_);
 	if (state_machine_.state() != State::Recording)
 		return false;
 	const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -327,6 +415,7 @@ bool CapturePipeline::stop_recording()
 
 bool CapturePipeline::resume_recording()
 {
+	std::lock_guard<std::mutex> packet_lock(packet_processing_mutex_);
 	if (state_machine_.state() != State::Grace)
 		return false;
 	const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -388,10 +477,33 @@ bool CapturePipeline::set_buffer_enabled(bool enabled)
 	if (current == State::Stopped || current == State::Finalizing ||
 	    current == State::Error)
 		return false;
+	std::lock_guard<std::mutex> packet_lock(packet_processing_mutex_);
 	buffer_enabled_.store(enabled);
 	if (!enabled)
+	{
+		save_pending_.store(false);
 		state_machine_.buffer().clear();
+	}
 	return true;
+}
+
+bool CapturePipeline::set_recording_paused(bool paused)
+{
+	if (!running_.load() || !output_ || recording_paused_.load() == paused)
+		return true;
+	if (!obs_output_pause(output_, paused))
+	{
+		blog(LOG_ERROR, "[CRR] OBS could not %s CRR capture with recording pause",
+		     paused ? "pause" : "resume");
+		return false;
+	}
+	recording_paused_.store(paused);
+	return true;
+}
+
+bool CapturePipeline::save_pending() const
+{
+	return save_pending_.load();
 }
 
 std::string CapturePipeline::status() const

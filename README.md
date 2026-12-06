@@ -32,7 +32,8 @@ environment where those APIs are unchanged.
 
 The default pre-buffer is 10 seconds and the default grace period is 3 seconds. Saving can begin as
 soon as an encoded video keyframe is available, even if the buffer has not yet reached 10 seconds;
-the currently available partial history is included.
+the currently available partial history is included. If saving is requested before the first
+keyframe arrives, CRR queues the request and starts automatically at the next keyframe.
 
 ## Status and controls
 
@@ -64,32 +65,29 @@ Open **OBS Studio → Tools → CRR Settings...** to configure:
 
 - Pre-buffer duration, default 10 seconds
 - Resume grace period, default 3 seconds
-- Recording output directory
-- Filename format
-- Recording container: Matroska (`.mkv`, default) or MPEG-4 (`.mp4`)
 - CRR button location (separate dock or the built-in OBS Controls dock)
 - Whether to hide OBS's built-in Replay Buffer controls
-- Video bitrate
-- Audio bitrate
-- Keyframe interval
 
-Settings are stored in the active OBS profile and applied by restarting the
-encoding pipeline. The dialog is unavailable during recording, the resume grace
-period, and finalization, to avoid interrupting an open recording.
-The output format can be selected as Matroska (`.mkv`, default) or MPEG-4
-(`.mp4`).
+CRR uses the active OBS profile's recording output path, filename formatting, container, video
+encoder/settings, audio encoder/settings, audio track, and rescaling options. Changing those in OBS
+therefore changes CRR's next output too; CRR does not maintain duplicate bitrate, codec, keyframe,
+or format settings. CRR-specific settings are stored in the active profile and applied by restarting
+the encoding pipeline. The dialog is unavailable during recording, the resume grace period, and
+finalization, to avoid interrupting an open recording.
 
-Filename format tokens are `%yyyy`, `%MM`, `%dd`, `%HH`, `%mm`, and `%ss`.
-The selected container's extension is added automatically.
+OBS's Advanced FFmpeg output and Simple-mode Lossless output are not supported because they do not
+provide CRR with the encoded packet streams required by its muxer. CRR reports these configurations
+instead of silently substituting different encoders or formats.
 
 ## Architecture and muxer choice
 
-- `CapturePipeline` uses OBS's encoded output interface and native `obs_x264`/`ffmpeg_aac`
-  encoders. It starts the encoders only when RAM buffering is enabled.
+- `CapturePipeline` uses OBS's encoded output interface and the active profile's selected recording
+  encoders. It starts the encoders only when RAM buffering is enabled and pauses its capture when
+  OBS recording is paused.
 - `RecorderStateMachine` owns the thread-safe STOPPED, BUFFERING, RECORDING, GRACE, FINALIZING, and ERROR
   transitions.
 - `PacketBuffer` uses bounded packet count and memory limits and evicts old packets continuously.
-- `Muxer` uses FFmpeg/libavformat to create and keep the selected Matroska or MPEG-4 muxer open
+- `Muxer` uses FFmpeg/libavformat to create and keep the selected recording container open
   through the grace period. FFmpeg is used rather than an incomplete custom container writer.
 - Disk writes occur in the producer/worker side rather than the OBS hotkey callback.
 
@@ -162,7 +160,7 @@ ctest --test-dir build -C Release --output-on-failure
 Copy `build\Release\obs-continuous-replay-recorder.dll` to:
 
 ```text
-C:\Program Files\obs-studio\obs-plugins\64bit\
+C:\ProgramData\obs-studio\plugins\obs-continuous-replay-recorder
 ```
 
 ## macOS build

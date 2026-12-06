@@ -24,7 +24,9 @@ public:
 	void set_audio_extra(const uint8_t *data, size_t size);
 	bool initialize_streams(const std::vector<Packet> &packets,
 			       int width, int height, int frame_rate,
-			       int audio_channels, int audio_sample_rate);
+			       int audio_channels, int audio_sample_rate,
+			       const std::string &video_codec = "h264",
+			       const std::string &audio_codec = "aac");
 	bool write(const Packet &packet);
 	bool write_all(const std::vector<Packet> &packets);
 	bool finalize();
@@ -47,6 +49,8 @@ private:
 	int frame_rate_ = 30;
 	int audio_channels_ = 2;
 	int audio_sample_rate_ = 48000;
+	AVCodecID video_codec_id_ = AV_CODEC_ID_H264;
+	AVCodecID audio_codec_id_ = AV_CODEC_ID_AAC;
 	std::vector<uint8_t> video_extra_;
 	std::vector<uint8_t> audio_extra_;
 	bool header_written_ = false;

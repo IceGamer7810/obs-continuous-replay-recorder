@@ -39,8 +39,12 @@ bool Muxer::open(const std::string &path, const std::string &container_format)
 		std::filesystem::create_directories(fs_path.parent_path());
 
 	avformat_network_init();
-	const char *format_name =
-		container_format == "mkv" ? "matroska" : container_format.c_str();
+	const char *format_name = container_format.c_str();
+	if (container_format == "mkv")
+		format_name = "matroska";
+	else if (container_format == "hybrid_mp4" ||
+		 container_format == "fragmented_mp4")
+		format_name = "mp4";
 	int ret = avformat_alloc_output_context2(
 		&format_context_, nullptr, format_name, path_.c_str());
 	if (ret < 0 || !format_context_)
@@ -112,7 +116,9 @@ void Muxer::set_audio_extra(const uint8_t *data, size_t size)
 
 bool Muxer::initialize_streams(const std::vector<Packet> &packets,
 			       int width, int height, int frame_rate,
-			       int audio_channels, int audio_sample_rate)
+			       int audio_channels, int audio_sample_rate,
+			       const std::string &video_codec,
+			       const std::string &audio_codec)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
 	width_ = width > 0 ? width : 1920;
@@ -126,6 +132,18 @@ bool Muxer::initialize_streams(const std::vector<Packet> &packets,
 		error_ = "muxer is not open";
 		return false;
 	}
+	const AVCodecDescriptor *video_descriptor =
+		avcodec_descriptor_get_by_name(video_codec.c_str());
+	const AVCodecDescriptor *audio_descriptor =
+		avcodec_descriptor_get_by_name(audio_codec.c_str());
+	if (!video_descriptor || !audio_descriptor)
+	{
+		error_ = "OBS selected an unsupported encoded codec (video: " +
+			 video_codec + ", audio: " + audio_codec + ")";
+		return false;
+	}
+	video_codec_id_ = video_descriptor->id;
+	audio_codec_id_ = audio_descriptor->id;
 
 	const Packet *first_video = nullptr;
 	const Packet *first_audio = nullptr;
@@ -149,10 +167,10 @@ bool Muxer::initialize_streams(const std::vector<Packet> &packets,
 			    first_video->timebase_den > 0 ? first_video->timebase_den : 90000)
 		: av_make_q(1, frame_rate_);
 	video_stream_->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
-	video_stream_->codecpar->codec_id = AV_CODEC_ID_H264;
+	video_stream_->codecpar->codec_id = video_codec_id_;
 	video_stream_->codecpar->width = width_;
 	video_stream_->codecpar->height = height_;
-	video_stream_->codecpar->format = AV_PIX_FMT_YUV420P;
+	video_stream_->codecpar->format = -1;
 
 	audio_stream_ = avformat_new_stream(format_context_, nullptr);
 	if (!audio_stream_)
@@ -166,10 +184,10 @@ bool Muxer::initialize_streams(const std::vector<Packet> &packets,
 			    first_audio->timebase_den > 0 ? first_audio->timebase_den : 48000)
 		: av_make_q(1, audio_sample_rate_);
 	audio_stream_->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
-	audio_stream_->codecpar->codec_id = AV_CODEC_ID_AAC;
+	audio_stream_->codecpar->codec_id = audio_codec_id_;
 	audio_stream_->codecpar->ch_layout.nb_channels = audio_channels_;
 	audio_stream_->codecpar->sample_rate = audio_sample_rate_;
-	audio_stream_->codecpar->format = AV_SAMPLE_FMT_FLTP;
+	audio_stream_->codecpar->format = -1;
 
 	if (video_stream_ && !video_extra_.empty())
 	{
@@ -215,10 +233,10 @@ bool Muxer::ensure_streams(const Packet &packet)
 			packet.timebase_num > 0 ? packet.timebase_num : 1,
 			packet.timebase_den > 0 ? packet.timebase_den : 90000);
 		video_stream_->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
-		video_stream_->codecpar->codec_id = AV_CODEC_ID_H264;
+		video_stream_->codecpar->codec_id = video_codec_id_;
 		video_stream_->codecpar->width = width_;
 		video_stream_->codecpar->height = height_;
-		video_stream_->codecpar->format = AV_PIX_FMT_YUV420P;
+		video_stream_->codecpar->format = -1;
 	}
 	if (packet.type == Packet::Type::Audio && !audio_stream_)
 	{
@@ -227,10 +245,10 @@ bool Muxer::ensure_streams(const Packet &packet)
 			packet.timebase_num > 0 ? packet.timebase_num : 1,
 			packet.timebase_den > 0 ? packet.timebase_den : 48000);
 		audio_stream_->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
-		audio_stream_->codecpar->codec_id = AV_CODEC_ID_AAC;
+		audio_stream_->codecpar->codec_id = audio_codec_id_;
 		audio_stream_->codecpar->ch_layout.nb_channels = audio_channels_;
 		audio_stream_->codecpar->sample_rate = audio_sample_rate_;
-		audio_stream_->codecpar->format = AV_SAMPLE_FMT_FLTP;
+		audio_stream_->codecpar->format = -1;
 	}
 	return true;
 }

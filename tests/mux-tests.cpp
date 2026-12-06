@@ -20,7 +20,7 @@ static bool write_test_file(
 	std::remove(path.c_str());
 
 	Muxer muxer;
-	assert(muxer.open(path));
+	assert(muxer.open(path, container));
 	const uint8_t video_extra[] = {
 		0x01, 0x64, 0x00, 0x1f, 0xff, 0xe1, 0x00, 0x04,
 		0x67, 0x64, 0x00, 0x1f, 0x01, 0x00, 0x02, 0x68, 0xee,
@@ -101,6 +101,21 @@ static bool write_test_file(
 	return true;
 }
 
+static bool reject_unknown_codec(const std::string &path)
+{
+	std::remove(path.c_str());
+	Muxer muxer;
+	if (!muxer.open(path, "mkv"))
+		return false;
+	const bool rejected = !muxer.initialize_streams(
+		{}, 320, 240, 30, 2, 48000, "not-an-obs-codec", "aac") &&
+		muxer.last_error().find("unsupported encoded codec") !=
+			std::string::npos;
+	muxer.close();
+	std::remove(path.c_str());
+	return rejected;
+}
+
 int main()
 {
 	const auto temp = std::filesystem::temp_directory_path();
@@ -111,6 +126,9 @@ int main()
 	if (!write_test_file(
 		    (temp / "crr-mux-partial-audio-test.mkv").string(),
 		    "mkv", false))
+		return 1;
+	if (!reject_unknown_codec(
+		    (temp / "crr-mux-configured-codec-test.mkv").string()))
 		return 1;
 	return 0;
 }

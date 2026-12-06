@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 
 extern "C" {
@@ -14,16 +16,25 @@ struct Settings {
 	std::string output_directory;
 	std::string filename_format = "CRR_%yyyy-%MM-%dd_%HH-%mm-%ss";
 	std::string container_format = "mkv";
-	int video_bitrate = 6000;
-	int audio_bitrate = 160;
-	int keyframe_interval = 2;
+	std::string video_encoder_id;
+	std::string video_encoder_settings = "{}";
+	std::string video_codec;
+	std::string audio_encoder_id;
+	std::string audio_encoder_settings = "{}";
+	std::string audio_codec;
+	std::string recording_config_error;
+	std::string file_extension = "mkv";
+	uint32_t video_scale_width = 0;
+	uint32_t video_scale_height = 0;
+	int video_scale_type = 0;
+	size_t audio_mixer_index = 0;
+	bool filename_no_space = false;
 	bool controls_in_obs_dock = false;
 	bool hide_obs_replay_buffer_controls = false;
 };
 
 class SettingsManager {
 public:
-	static Settings load(obs_data_t *settings);
 	static Settings load_profile();
 	static bool save_profile(Settings settings);
 	static void validate(Settings &settings);
