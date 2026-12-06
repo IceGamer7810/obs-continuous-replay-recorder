@@ -34,9 +34,13 @@ int main()
 
 	// State transition and packet append behavior.
 	RecorderStateMachine machine(3.0);
+	assert(machine.state() == State::Stopped);
+	assert(machine.start_buffering());
+	assert(machine.state() == State::Buffering);
 	machine.buffer().clear();
 	machine.buffer().add(make_packet(Packet::Type::Video, 1000, true));
-	assert(machine.state() == State::Buffering);
+	assert(machine.buffer().has_video_keyframe());
+	assert(machine.buffer().buffered_seconds() == 0.0);
 	assert(machine.start_recording(2000));
 	assert(machine.state() == State::Recording);
 	assert(machine.buffer().snapshot().size() == 1);
@@ -56,10 +60,18 @@ int main()
 	assert(machine.stop_recording(6000));
 	machine.grace_buffer().add(make_packet(Packet::Type::Video, 7000));
 	assert(machine.enter_finalizing());
-	assert(machine.enter_buffering());
+	assert(machine.complete_finalization(true));
 	assert(machine.state() == State::Buffering);
 	assert(machine.grace_buffer().packet_count() == 0);
 	assert(machine.start_recording(8000));
+	assert(machine.stop_recording(9000));
+	assert(machine.enter_finalizing());
+	assert(machine.complete_finalization(false));
+	assert(machine.state() == State::Stopped);
+	assert(!machine.start_recording(10000));
+	assert(machine.start_buffering());
+	assert(machine.stop_buffering());
+	assert(machine.state() == State::Stopped);
 
 	// Concurrent producer/state transitions remain race-safe.
 	PacketBuffer concurrent(4096, 256 * 1024);
@@ -77,7 +89,7 @@ int main()
 	}
 	producer.join();
 	assert(concurrent.packet_count() <= 4096);
-	assert(concurrent_machine.state() == State::Buffering);
+	assert(concurrent_machine.state() == State::Stopped);
 
 	return 0;
 }

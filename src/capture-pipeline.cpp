@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 namespace crr {
 
@@ -23,6 +24,12 @@ void CapturePipeline::log_status(const char *message) const
 	blog(LOG_INFO, "[CRR] %s", message);
 }
 
+void CapturePipeline::set_status(std::string status)
+{
+	std::lock_guard<std::mutex> lock(status_mutex_);
+	status_ = std::move(status);
+}
+
 bool CapturePipeline::create_encoders()
 {
 	if (!output_)
@@ -39,7 +46,7 @@ bool CapturePipeline::create_encoders()
 	obs_data_release(video_settings);
 	if (!video_encoder_)
 	{
-		status_ = "Encoder initialization failed";
+		set_status("Encoder initialization failed");
 		has_error_.store(true);
 		blog(LOG_ERROR, "[CRR] Could not create obs_x264 encoder");
 		return false;
@@ -54,7 +61,7 @@ bool CapturePipeline::create_encoders()
 	obs_data_release(audio_settings);
 	if (!audio_encoder_)
 	{
-		status_ = "Encoder initialization failed";
+		set_status("Encoder initialization failed");
 		has_error_.store(true);
 		blog(LOG_ERROR, "[CRR] Could not create ffmpeg_aac encoder");
 		obs_encoder_release(video_encoder_);
@@ -76,17 +83,23 @@ bool CapturePipeline::start()
 		return true;
 	if (!output_)
 		return false;
-	if (!create_encoders())
+	if (!state_machine_.start_buffering())
 		return false;
+	if (!create_encoders())
+	{
+		state_machine_.stop_buffering();
+		return false;
+	}
 
 	running_.store(true);
+	buffer_enabled_.store(true);
 	stop_requested_.store(false);
 	worker_ = std::thread(&CapturePipeline::packet_worker, this);
 	timer_ = std::thread(&CapturePipeline::timer_loop, this);
 
 	if (!obs_output_begin_data_capture(output_, 0))
 	{
-		status_ = "Could not begin encoded capture";
+		set_status("Could not begin encoded capture");
 		has_error_.store(true);
 		running_.store(false);
 		stop_requested_.store(true);
@@ -95,10 +108,12 @@ bool CapturePipeline::start()
 			worker_.join();
 		if (timer_.joinable())
 			timer_.join();
+		buffer_enabled_.store(false);
+		state_machine_.stop_buffering();
 		return false;
 	}
-	status_ = "BUFFERING";
-	log_status(status_.c_str());
+	set_status("BUFFERING");
+	log_status("BUFFERING");
 	return true;
 }
 
@@ -127,7 +142,9 @@ void CapturePipeline::stop()
 		obs_encoder_release(audio_encoder_);
 		audio_encoder_ = nullptr;
 	}
-	status_ = "Stopped";
+	buffer_enabled_.store(false);
+	state_machine_.shutdown();
+	set_status("Stopped");
 }
 
 void CapturePipeline::enqueue_packet(const encoder_packet &packet)
@@ -153,16 +170,22 @@ void CapturePipeline::process_packet(const Packet &packet)
 {
 	State state = state_machine_.state();
 	if (state == State::Buffering)
-		state_machine_.buffer().add(packet);
+	{
+		if (buffer_enabled_.load())
+			state_machine_.buffer().add(packet);
+	}
 	else if (state == State::Recording)
 	{
 		if (!muxer_.write(packet))
 		{
 			state_machine_.set_error();
-			status_ = "ERROR: " + muxer_.last_error();
-			blog(LOG_ERROR, "[CRR] %s", status_.c_str());
+			const std::string error = "ERROR: " + muxer_.last_error();
+			set_status(error);
+			blog(LOG_ERROR, "[CRR] %s", error.c_str());
 			has_error_.store(true);
 		}
+		if (buffer_enabled_.load())
+			state_machine_.buffer().add(packet);
 	}
 	else if (state == State::Grace)
 		state_machine_.grace_buffer().add(packet);
@@ -197,34 +220,36 @@ void CapturePipeline::timer_loop()
 				    std::chrono::steady_clock::now().time_since_epoch())
 				    .count()))
 		{
-			status_ = "FINALIZING";
+			set_status("FINALIZING");
 			blog(LOG_INFO, "[CRR] Finalizing expired grace period");
 			state_machine_.enter_finalizing();
 			if (!muxer_.finalize())
 			{
 				state_machine_.set_error();
-				status_ = "ERROR: " + muxer_.last_error();
-				blog(LOG_ERROR, "[CRR] %s", status_.c_str());
+				const std::string error = "ERROR: " + muxer_.last_error();
+				set_status(error);
+				blog(LOG_ERROR, "[CRR] %s", error.c_str());
 				has_error_.store(true);
 				continue;
 			}
-			state_machine_.enter_buffering();
-			status_ = "BUFFERING";
-			blog(LOG_INFO, "[CRR] Recording finalized; buffering resumed");
+			state_machine_.complete_finalization(buffer_enabled_.load());
+			set_status(buffer_enabled_.load() ? "BUFFERING" : "Stopped");
+			blog(LOG_INFO, "[CRR] Recording finalized");
 		}
 	}
 }
 
 bool CapturePipeline::start_recording()
 {
-	if (state_machine_.state() != State::Buffering)
+	if (!buffer_enabled_.load() || !can_start_recording())
 		return false;
 	const std::string path = SettingsManager::make_filename(settings_);
 	if (!muxer_.open(path, settings_.container_format))
 	{
 		state_machine_.set_error();
-		status_ = "ERROR: " + muxer_.last_error();
-		blog(LOG_ERROR, "[CRR] %s", status_.c_str());
+		const std::string error = "ERROR: " + muxer_.last_error();
+		set_status(error);
+		blog(LOG_ERROR, "[CRR] %s", error.c_str());
 		has_error_.store(true);
 		return false;
 	}
@@ -260,8 +285,9 @@ bool CapturePipeline::start_recording()
 				       static_cast<int>(sample_rate)))
 	{
 		state_machine_.set_error();
-		status_ = "ERROR: " + muxer_.last_error();
-		blog(LOG_ERROR, "[CRR] %s", status_.c_str());
+		const std::string error = "ERROR: " + muxer_.last_error();
+		set_status(error);
+		blog(LOG_ERROR, "[CRR] %s", error.c_str());
 		has_error_.store(true);
 		muxer_.close();
 		return false;
@@ -269,8 +295,9 @@ bool CapturePipeline::start_recording()
 	if (!muxer_.write_all(buffered))
 	{
 		state_machine_.set_error();
-		status_ = "ERROR: " + muxer_.last_error();
-		blog(LOG_ERROR, "[CRR] %s", status_.c_str());
+		const std::string error = "ERROR: " + muxer_.last_error();
+		set_status(error);
+		blog(LOG_ERROR, "[CRR] %s", error.c_str());
 		has_error_.store(true);
 		muxer_.close();
 		return false;
@@ -280,7 +307,7 @@ bool CapturePipeline::start_recording()
 			    std::chrono::steady_clock::now().time_since_epoch())
 			    .count()))
 		return false;
-	status_ = "RECORDING";
+	set_status("RECORDING");
 	blog(LOG_INFO, "[CRR] Recording started: %s", path.c_str());
 	return true;
 }
@@ -293,7 +320,7 @@ bool CapturePipeline::stop_recording()
 		std::chrono::steady_clock::now().time_since_epoch()).count();
 	if (!state_machine_.stop_recording(now))
 		return false;
-	status_ = "GRACE PERIOD";
+	set_status("GRACE PERIOD");
 	blog(LOG_INFO, "[CRR] Stop requested; grace period active");
 	return true;
 }
@@ -310,19 +337,61 @@ bool CapturePipeline::resume_recording()
 	if (!muxer_.write_all(packets))
 	{
 		state_machine_.set_error();
-		status_ = "ERROR: " + muxer_.last_error();
-		blog(LOG_ERROR, "[CRR] %s", status_.c_str());
+		const std::string error = "ERROR: " + muxer_.last_error();
+		set_status(error);
+		blog(LOG_ERROR, "[CRR] %s", error.c_str());
 		has_error_.store(true);
 		return false;
 	}
-	status_ = "RECORDING";
-	blog(LOG_INFO, "[CRR] Recording resumed in the same MKV file");
+	set_status("RECORDING");
+	blog(LOG_INFO, "[CRR] Recording resumed in the same output file");
 	return true;
 }
 
 State CapturePipeline::state() const
 {
 	return state_machine_.state();
+}
+
+bool CapturePipeline::buffer_enabled() const
+{
+	return buffer_enabled_.load();
+}
+
+bool CapturePipeline::can_start_recording() const
+{
+	return state_machine_.state() == State::Buffering &&
+	       buffer_enabled_.load() &&
+	       state_machine_.buffer().has_video_keyframe();
+}
+
+double CapturePipeline::buffered_seconds() const
+{
+	return state_machine_.buffer().buffered_seconds();
+}
+
+double CapturePipeline::pre_buffer_seconds() const
+{
+	return settings_.pre_buffer_seconds;
+}
+
+bool CapturePipeline::needs_output_stop() const
+{
+	return running_.load() && state_machine_.state() == State::Stopped;
+}
+
+bool CapturePipeline::set_buffer_enabled(bool enabled)
+{
+	if (!running_.load())
+		return false;
+	const State current = state_machine_.state();
+	if (current == State::Stopped || current == State::Finalizing ||
+	    current == State::Error)
+		return false;
+	buffer_enabled_.store(enabled);
+	if (!enabled)
+		state_machine_.buffer().clear();
+	return true;
 }
 
 std::string CapturePipeline::status() const

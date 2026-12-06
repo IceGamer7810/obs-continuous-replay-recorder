@@ -52,6 +52,32 @@ std::vector<Packet> PacketBuffer::snapshot() const
 	return packets_;
 }
 
+double PacketBuffer::buffered_seconds() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (packets_.size() < 2)
+		return 0.0;
+	int64_t oldest = packet_timestamp_ns(packets_.front());
+	int64_t newest = oldest;
+	for (const Packet &packet : packets_)
+	{
+		const int64_t timestamp = packet_timestamp_ns(packet);
+		oldest = std::min(oldest, timestamp);
+		newest = std::max(newest, timestamp);
+	}
+	return newest > oldest
+		? static_cast<double>(newest - oldest) / 1000000000.0
+		: 0.0;
+}
+
+bool PacketBuffer::has_video_keyframe() const
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	return std::any_of(packets_.begin(), packets_.end(), [](const Packet &packet) {
+		return packet.type == Packet::Type::Video && packet.keyframe;
+	});
+}
+
 size_t PacketBuffer::packet_count() const
 {
 	std::lock_guard<std::mutex> lock(mutex_);
@@ -107,6 +133,7 @@ void PacketBuffer::evict()
 RecorderStateMachine::RecorderStateMachine(double grace_seconds)
 	: grace_seconds_(grace_seconds > 0.0 ? grace_seconds : 0.1)
 {
+	state_ = State::Stopped;
 	pre_buffer_.set_duration(10.0);
 	grace_buffer_.set_duration(grace_seconds_);
 }
@@ -115,6 +142,27 @@ State RecorderStateMachine::state() const
 {
 	std::lock_guard<std::mutex> lock(mutex_);
 	return state_;
+}
+
+bool RecorderStateMachine::start_buffering()
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (state_ != State::Stopped)
+		return false;
+	pre_buffer_.clear();
+	grace_buffer_.clear();
+	state_ = State::Buffering;
+	return true;
+}
+
+bool RecorderStateMachine::stop_buffering()
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	if (state_ != State::Buffering)
+		return false;
+	pre_buffer_.clear();
+	state_ = State::Stopped;
+	return true;
 }
 
 bool RecorderStateMachine::start_recording(int64_t now_ns)
@@ -169,14 +217,14 @@ bool RecorderStateMachine::enter_finalizing()
 	return true;
 }
 
-bool RecorderStateMachine::enter_buffering()
+bool RecorderStateMachine::complete_finalization(bool keep_buffering)
 {
 	std::lock_guard<std::mutex> lock(mutex_);
 	if (state_ != State::Finalizing)
 		return false;
 	pre_buffer_.clear();
 	grace_buffer_.clear();
-	state_ = State::Buffering;
+	state_ = keep_buffering ? State::Buffering : State::Stopped;
 	return true;
 }
 
@@ -184,6 +232,14 @@ void RecorderStateMachine::set_error()
 {
 	std::lock_guard<std::mutex> lock(mutex_);
 	state_ = State::Error;
+	grace_buffer_.clear();
+}
+
+void RecorderStateMachine::shutdown()
+{
+	std::lock_guard<std::mutex> lock(mutex_);
+	state_ = State::Stopped;
+	pre_buffer_.clear();
 	grace_buffer_.clear();
 }
 

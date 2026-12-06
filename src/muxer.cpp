@@ -127,51 +127,49 @@ bool Muxer::initialize_streams(const std::vector<Packet> &packets,
 		return false;
 	}
 
+	const Packet *first_video = nullptr;
+	const Packet *first_audio = nullptr;
 	for (const Packet &packet : packets)
 	{
-		if (packet.type == Packet::Type::Video)
-		{
-			video_stream_ = avformat_new_stream(format_context_, nullptr);
-			if (!video_stream_)
-			{
-				error_ = "cannot create video stream";
-				return false;
-			}
-			video_stream_->id = 0;
-			video_stream_->time_base = av_make_q(
-				packet.timebase_num > 0 ? packet.timebase_num : 1,
-				packet.timebase_den > 0 ? packet.timebase_den : 90000);
-			video_stream_->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
-			video_stream_->codecpar->codec_id = AV_CODEC_ID_H264;
-			video_stream_->codecpar->width = width_;
-			video_stream_->codecpar->height = height_;
-			video_stream_->codecpar->format = AV_PIX_FMT_YUV420P;
-			break;
-		}
+		if (packet.type == Packet::Type::Video && !first_video)
+			first_video = &packet;
+		else if (packet.type == Packet::Type::Audio && !first_audio)
+			first_audio = &packet;
 	}
 
-	for (const Packet &packet : packets)
+	video_stream_ = avformat_new_stream(format_context_, nullptr);
+	if (!video_stream_)
 	{
-		if (packet.type == Packet::Type::Audio)
-		{
-			audio_stream_ = avformat_new_stream(format_context_, nullptr);
-			if (!audio_stream_)
-			{
-				error_ = "cannot create audio stream";
-				return false;
-			}
-			audio_stream_->id = 1;
-			audio_stream_->time_base = av_make_q(
-				packet.timebase_num > 0 ? packet.timebase_num : 1,
-				packet.timebase_den > 0 ? packet.timebase_den : 48000);
-			audio_stream_->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
-			audio_stream_->codecpar->codec_id = AV_CODEC_ID_AAC;
-			audio_stream_->codecpar->ch_layout.nb_channels = audio_channels_;
-			audio_stream_->codecpar->sample_rate = audio_sample_rate_;
-			audio_stream_->codecpar->format = AV_SAMPLE_FMT_FLTP;
-			break;
-		}
+		error_ = "cannot create video stream";
+		return false;
 	}
+	video_stream_->id = 0;
+	video_stream_->time_base = first_video
+		? av_make_q(first_video->timebase_num > 0 ? first_video->timebase_num : 1,
+			    first_video->timebase_den > 0 ? first_video->timebase_den : 90000)
+		: av_make_q(1, frame_rate_);
+	video_stream_->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+	video_stream_->codecpar->codec_id = AV_CODEC_ID_H264;
+	video_stream_->codecpar->width = width_;
+	video_stream_->codecpar->height = height_;
+	video_stream_->codecpar->format = AV_PIX_FMT_YUV420P;
+
+	audio_stream_ = avformat_new_stream(format_context_, nullptr);
+	if (!audio_stream_)
+	{
+		error_ = "cannot create audio stream";
+		return false;
+	}
+	audio_stream_->id = 1;
+	audio_stream_->time_base = first_audio
+		? av_make_q(first_audio->timebase_num > 0 ? first_audio->timebase_num : 1,
+			    first_audio->timebase_den > 0 ? first_audio->timebase_den : 48000)
+		: av_make_q(1, audio_sample_rate_);
+	audio_stream_->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+	audio_stream_->codecpar->codec_id = AV_CODEC_ID_AAC;
+	audio_stream_->codecpar->ch_layout.nb_channels = audio_channels_;
+	audio_stream_->codecpar->sample_rate = audio_sample_rate_;
+	audio_stream_->codecpar->format = AV_SAMPLE_FMT_FLTP;
 
 	if (video_stream_ && !video_extra_.empty())
 	{
@@ -346,7 +344,7 @@ bool Muxer::finalize()
 		{
 			char errbuf[AV_ERROR_MAX_STRING_SIZE] = {};
 			av_strerror(ret, errbuf, sizeof(errbuf));
-			error_ = std::string("failed to finalize MKV: ") + errbuf;
+			error_ = std::string("failed to finalize output container: ") + errbuf;
 			close();
 			return false;
 		}

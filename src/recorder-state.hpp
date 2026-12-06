@@ -7,7 +7,7 @@
 
 namespace crr {
 
-enum class State { Buffering, Recording, Grace, Finalizing, Error };
+enum class State { Stopped, Buffering, Recording, Grace, Finalizing, Error };
 
 struct Packet {
 	enum class Type { Video, Audio };
@@ -29,6 +29,8 @@ public:
 	void add(Packet packet);
 	void clear();
 	std::vector<Packet> snapshot() const;
+	double buffered_seconds() const;
+	bool has_video_keyframe() const;
 	size_t packet_count() const;
 	size_t byte_count() const;
 
@@ -48,13 +50,16 @@ public:
 	explicit RecorderStateMachine(double grace_seconds = 3.0);
 
 	State state() const;
+	bool start_buffering();
+	bool stop_buffering();
 	bool start_recording(int64_t now_ns);
 	bool stop_recording(int64_t now_ns);
 	bool resume_recording(int64_t now_ns);
 	bool grace_expired(int64_t now_ns);
 	bool enter_finalizing();
-	bool enter_buffering();
+	bool complete_finalization(bool keep_buffering);
 	void set_error();
+	void shutdown();
 	std::vector<Packet> take_grace_packets();
 
 	PacketBuffer &buffer() { return pre_buffer_; }
@@ -64,7 +69,7 @@ public:
 
 private:
 	mutable std::mutex mutex_;
-	State state_ = State::Buffering;
+	State state_ = State::Stopped;
 	double grace_seconds_;
 	int64_t stop_timestamp_ns_ = 0;
 	PacketBuffer pre_buffer_;

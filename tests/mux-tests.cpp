@@ -13,7 +13,9 @@ extern "C" {
 
 using namespace crr;
 
-static bool write_test_file(const std::string &path, const std::string &container)
+static bool write_test_file(
+	const std::string &path, const std::string &container,
+	bool include_audio_in_initial_buffer = true)
 {
 	std::remove(path.c_str());
 
@@ -44,7 +46,8 @@ static bool write_test_file(const std::string &path, const std::string &containe
 	audio.timebase_num = 1;
 	audio.timebase_den = 48000;
 	audio.data.assign(32, 0);
-	packets.push_back(audio);
+	if (include_audio_in_initial_buffer)
+		packets.push_back(audio);
 
 	if (!muxer.initialize_streams(packets, 320, 240, 30, 2, 48000))
 	{
@@ -89,7 +92,9 @@ static bool write_test_file(const std::string &path, const std::string &containe
 	AVFormatContext *probe = nullptr;
 	assert(avformat_open_input(&probe, path.c_str(), nullptr, nullptr) >= 0);
 	assert(avformat_find_stream_info(probe, nullptr) >= 0);
-	assert(probe->nb_streams >= 1);
+	assert(probe->nb_streams == 2);
+	assert(probe->streams[0]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO);
+	assert(probe->streams[1]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO);
 	avformat_close_input(&probe);
 
 	std::remove(path.c_str());
@@ -102,6 +107,10 @@ int main()
 	if (!write_test_file((temp / "crr-mux-test.mkv").string(), "mkv"))
 		return 1;
 	if (!write_test_file((temp / "crr-mux-test.mp4").string(), "mp4"))
+		return 1;
+	if (!write_test_file(
+		    (temp / "crr-mux-partial-audio-test.mkv").string(),
+		    "mkv", false))
 		return 1;
 	return 0;
 }

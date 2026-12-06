@@ -18,29 +18,40 @@ environment where those APIs are unchanged.
 
 ## Recording behavior
 
-1. **BUFFERING**: the plugin keeps the OBS video and audio encoders running and retains only the
-   most recent pre-buffer in RAM. No recording file or temporary video file is created.
-2. **RECORDING**: the first press writes the RAM buffer and then appends live encoded packets to
-   the same open Matroska file.
-3. **GRACE PERIOD**: a stop keeps the file open and routes later packets to a separate RAM buffer.
-4. **RESUME**: a second press within the grace period writes the grace packets once and continues
+1. **BUFFER OFF**: the plugin is idle and does not run its encoders.
+2. **BUFFERING**: after explicitly starting the RAM pre-buffer, the plugin keeps the OBS video and
+   audio encoders running and retains up to the configured recent history in RAM. No recording
+   file or temporary video file is created.
+3. **RECORDING**: starting a save writes the available RAM buffer and then appends live encoded
+   packets to the same open container file.
+4. **GRACE PERIOD**: a stop keeps the file open and routes later packets to a separate RAM buffer.
+5. **RESUME**: a second press within the grace period writes the grace packets once and continues
    the existing file and encoder session.
-5. **FINALIZE**: when the grace period expires, grace packets are discarded and FFmpeg writes the
-   Matroska indexes and closes the file.
+6. **FINALIZE**: when the grace period expires, grace packets are discarded and FFmpeg writes the
+   container indexes and closes the file. The RAM pre-buffer continues only if it was left enabled.
 
-The default pre-buffer is 10 seconds and the default grace period is 3 seconds.
+The default pre-buffer is 10 seconds and the default grace period is 3 seconds. Saving can begin as
+soon as an encoded video keyframe is available, even if the buffer has not yet reached 10 seconds;
+the currently available partial history is included.
 
 ## Status and controls
 
-The plugin registers an OBS frontend hotkey named **CRR: Start/Stop/Resume recording**.
-Its hotkey identifier is `crr.toggle_recording`.
+The **CRR Controls** dock appears on the right side of the OBS window and contains two stacked
+buttons:
 
-Press behavior:
+- **Start/Stop CRR Buffering** (top): starts or stops RAM pre-buffering. Turning buffering off
+  during an active save does not stop or interrupt that save.
+- **Start/Stop/Resume CRR Buffer** (bottom): starts saving, stops into the grace period, or resumes
+  the open file during the grace period. It is disabled until buffering is active and a video
+  keyframe is available.
 
-- BUFFERING -> RECORDING
-- RECORDING -> GRACE PERIOD
-- GRACE PERIOD -> RECORDING
-- The plugin logs `BUFFERING`, `RECORDING`, `GRACE PERIOD`, `FINALIZING`, and `ERROR` states.
+The save button is gray while idle, blue while writing a file, and yellow during the grace period.
+The pre-buffer button is blue while buffering and gray while off.
+
+OBS frontend hotkeys are registered separately:
+
+- **CRR: Start/Stop RAM pre-buffer**, identifier `crr.toggle_buffer`
+- **CRR: Start/Stop/Resume saving**, identifier `crr.toggle_recording`
 
 ## Settings
 
@@ -55,9 +66,9 @@ Open **OBS Studio → Tools → CRR Settings...** to configure:
 - Audio bitrate
 - Keyframe interval
 
-Settings are stored in the active OBS profile and applied by safely restarting
-the encoding pipeline while CRR is buffering. The dialog is unavailable during
-recording or the resume grace period, to avoid interrupting an open recording.
+Settings are stored in the active OBS profile and applied by restarting the
+encoding pipeline. The dialog is unavailable during recording, the resume grace
+period, and finalization, to avoid interrupting an open recording.
 The output format can be selected as Matroska (`.mkv`, default) or MPEG-4
 (`.mp4`).
 
@@ -67,8 +78,8 @@ The selected container's extension is added automatically.
 ## Architecture and muxer choice
 
 - `CapturePipeline` uses OBS's encoded output interface and native `obs_x264`/`ffmpeg_aac`
-  encoders. It receives packets asynchronously and keeps encoders active in BUFFERING.
-- `RecorderStateMachine` owns the thread-safe BUFFERING, RECORDING, GRACE, FINALIZING, and ERROR
+  encoders. It starts the encoders only when RAM buffering is enabled.
+- `RecorderStateMachine` owns the thread-safe STOPPED, BUFFERING, RECORDING, GRACE, FINALIZING, and ERROR
   transitions.
 - `PacketBuffer` uses bounded packet count and memory limits and evicts old packets continuously.
 - `Muxer` uses FFmpeg/libavformat to create and keep the selected Matroska or MPEG-4 muxer open
@@ -163,9 +174,9 @@ or use a standard OBS plugin bundle layout with the module under `~/Library/Appl
 
 ## Testing
 
-The state-machine test covers pre-buffer fill and eviction, recording start, live append state,
-grace storage, resume, exactly-once grace append, expiration discard, restart, bounded memory, and
-concurrent packet/state access.
+The state-machine test covers explicit buffer start/stop, partial-buffer readiness, recording
+start, grace storage, resume, finalization with and without continued buffering, bounded memory,
+and concurrent packet/state access.
 
 The mux test writes a synthetic A/V container, closes it through the normal finalization path,
 and verifies that FFmpeg can reopen the file and discover streams.

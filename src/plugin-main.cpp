@@ -7,15 +7,20 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDockWidget>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTimer>
+#include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
 #include <filesystem>
 #include <mutex>
 
@@ -24,7 +29,13 @@ using crr::CapturePipeline;
 struct CrrOutput {
 	obs_output_t *output = nullptr;
 	CapturePipeline *pipeline = nullptr;
-	obs_hotkey_id hotkey = OBS_INVALID_HOTKEY_ID;
+	obs_hotkey_id save_hotkey = OBS_INVALID_HOTKEY_ID;
+	obs_hotkey_id buffer_hotkey = OBS_INVALID_HOTKEY_ID;
+	QDockWidget *dock = nullptr;
+	QPushButton *buffer_button = nullptr;
+	QPushButton *save_button = nullptr;
+	QLabel *status_label = nullptr;
+	QTimer *refresh_timer = nullptr;
 };
 
 static CrrOutput *g_output = nullptr;
@@ -45,14 +56,201 @@ static bool restart_pipeline(CrrOutput *context, const crr::Settings &settings)
 {
 	if (!context || !context->output || !context->pipeline)
 		return false;
-	if (context->pipeline->state() != crr::State::Buffering)
+	const crr::State current = context->pipeline->state();
+	if (current == crr::State::Recording || current == crr::State::Grace ||
+	    current == crr::State::Finalizing || current == crr::State::Error)
 		return false;
 
+	const bool resume_buffering = current != crr::State::Stopped;
 	context->pipeline->stop();
 	delete context->pipeline;
 	context->pipeline = new CapturePipeline(settings);
 	context->pipeline->set_output(context->output);
-	return context->pipeline->start();
+	return !resume_buffering || context->pipeline->start();
+}
+
+static void crr_update_controls(CrrOutput *context)
+{
+	if (!context || !context->pipeline || !context->buffer_button ||
+	    !context->save_button || !context->status_label)
+		return;
+
+	CapturePipeline *pipeline = context->pipeline;
+	const crr::State state = pipeline->state();
+	const bool buffering = pipeline->buffer_enabled();
+	const bool saving = state == crr::State::Recording;
+	const bool grace = state == crr::State::Grace;
+
+	if (state == crr::State::Stopped && pipeline->needs_output_stop() &&
+	    context->output && obs_output_active(context->output))
+	{
+		obs_output_stop(context->output);
+	}
+
+	context->buffer_button->setText(buffering
+		? "Stop CRR Buffering"
+		: "Start CRR Buffering");
+	context->buffer_button->setEnabled(
+		state != crr::State::Finalizing && state != crr::State::Error);
+	context->buffer_button->setStyleSheet(buffering
+		? "QPushButton { background-color: #2878c8; color: white; "
+		  "font-weight: bold; padding: 8px; }"
+		: "QPushButton { background-color: #555b63; color: white; padding: 8px; }");
+
+	if (saving)
+	{
+		context->save_button->setText("Stop CRR Buffer");
+		context->save_button->setStyleSheet(
+			"QPushButton { background-color: #2878c8; color: white; "
+			"font-weight: bold; padding: 8px; }");
+	}
+	else if (grace)
+	{
+		context->save_button->setText("Resume CRR Buffer");
+		context->save_button->setStyleSheet(
+			"QPushButton { background-color: #d29a00; color: black; "
+			"font-weight: bold; padding: 8px; }");
+	}
+	else
+	{
+		context->save_button->setText("Start CRR Buffer");
+		context->save_button->setStyleSheet(
+			"QPushButton { background-color: #555b63; color: white; padding: 8px; }");
+	}
+
+	const bool save_action_available = saving || grace ||
+		(buffering && pipeline->can_start_recording());
+	context->save_button->setEnabled(save_action_available);
+
+	if (!buffering && !saving && !grace)
+	{
+		context->status_label->setText("CRR buffer is off");
+	}
+	else if (grace)
+	{
+		context->status_label->setText(
+			"Save is paused. Resume before the grace period expires.");
+	}
+	else if (saving)
+	{
+		context->status_label->setText(buffering
+			? "Saving to file; RAM pre-buffer remains on."
+			: "Saving to file; RAM pre-buffer is off.");
+	}
+	else
+	{
+		const double elapsed = std::min(
+			pipeline->buffered_seconds(), pipeline->pre_buffer_seconds());
+		const QString progress = QString("RAM pre-buffer: %1 / %2 seconds")
+			.arg(elapsed, 0, 'f', 1)
+			.arg(pipeline->pre_buffer_seconds(), 0, 'f', 1);
+		context->status_label->setText(pipeline->can_start_recording()
+			? progress + "\nReady to save (current partial buffer is included)."
+			: progress + "\nWaiting for the first video keyframe.");
+	}
+}
+
+static void crr_toggle_buffer(CrrOutput *context)
+{
+	if (!context || !context->pipeline || !context->output)
+		return;
+
+	CapturePipeline *pipeline = context->pipeline;
+	if (pipeline->state() == crr::State::Stopped)
+	{
+		if (!obs_output_start(context->output))
+			blog(LOG_ERROR, "[CRR] Could not start the RAM pre-buffer");
+	}
+	else if (pipeline->buffer_enabled())
+	{
+		if (pipeline->state() == crr::State::Buffering)
+			obs_output_stop(context->output);
+		else if (!pipeline->set_buffer_enabled(false))
+			blog(LOG_WARNING, "[CRR] Could not stop RAM pre-buffer in the current state");
+		else
+			blog(LOG_INFO, "[CRR] RAM pre-buffer stopped; active saving continues");
+	}
+	else if (!pipeline->set_buffer_enabled(true))
+	{
+		blog(LOG_WARNING, "[CRR] Could not start RAM pre-buffer in the current state");
+	}
+	crr_update_controls(context);
+}
+
+static void crr_toggle_saving(CrrOutput *context)
+{
+	if (!context || !context->pipeline)
+		return;
+
+	CapturePipeline *pipeline = context->pipeline;
+	switch (pipeline->state())
+	{
+	case crr::State::Buffering:
+		if (!pipeline->start_recording())
+			blog(LOG_WARNING,
+			     "[CRR] Saving is not ready; start the pre-buffer and wait for a video keyframe");
+		break;
+	case crr::State::Recording:
+		pipeline->stop_recording();
+		break;
+	case crr::State::Grace:
+		pipeline->resume_recording();
+		break;
+	case crr::State::Stopped:
+		blog(LOG_WARNING, "[CRR] Start the RAM pre-buffer before starting a save");
+		break;
+	case crr::State::Finalizing:
+	case crr::State::Error:
+		blog(LOG_WARNING, "[CRR] Saving control ignored in state %s",
+		     pipeline->status().c_str());
+		break;
+	}
+	crr_update_controls(context);
+}
+
+static bool crr_create_dock(CrrOutput *context)
+{
+	auto *window = static_cast<QWidget *>(obs_frontend_get_main_window());
+	auto *dock = new QDockWidget("CRR Controls", window);
+	dock->setObjectName("crr-controls");
+	dock->setMinimumWidth(220);
+	auto *panel = new QWidget(dock);
+	auto *layout = new QVBoxLayout(panel);
+	layout->setContentsMargins(8, 8, 8, 8);
+	layout->setSpacing(6);
+
+	context->buffer_button = new QPushButton(panel);
+	context->save_button = new QPushButton(panel);
+	context->status_label = new QLabel(panel);
+	context->status_label->setWordWrap(true);
+	context->buffer_button->setMinimumHeight(36);
+	context->save_button->setMinimumHeight(36);
+	layout->addWidget(context->buffer_button);
+	layout->addWidget(context->save_button);
+	layout->addWidget(context->status_label);
+	layout->addStretch(1);
+	dock->setWidget(panel);
+
+	QObject::connect(context->buffer_button, &QPushButton::clicked,
+			 dock, [context] { crr_toggle_buffer(context); });
+	QObject::connect(context->save_button, &QPushButton::clicked,
+			 dock, [context] { crr_toggle_saving(context); });
+	context->refresh_timer = new QTimer(dock);
+	context->refresh_timer->setInterval(100);
+	QObject::connect(context->refresh_timer, &QTimer::timeout,
+			 dock, [context] { crr_update_controls(context); });
+	context->refresh_timer->start();
+
+	if (!obs_frontend_add_custom_qdock("crr-controls", dock))
+	{
+		context->dock = nullptr;
+		delete dock;
+		return false;
+	}
+	context->dock = dock;
+	dock->show();
+	crr_update_controls(context);
+	return true;
 }
 
 static const char *crr_output_name(void *)
@@ -255,12 +453,14 @@ static void crr_open_settings(void *)
 				      "The CRR recording pipeline is not available.");
 		return;
 	}
-	if (g_output->pipeline->state() != crr::State::Buffering)
+	const crr::State current = g_output->pipeline->state();
+	if (current == crr::State::Recording || current == crr::State::Grace ||
+	    current == crr::State::Finalizing)
 	{
 		QMessageBox::warning(
 			parent, "CRR Settings",
-			"Settings can only be applied while CRR is buffering. "
-			"Wait for the current recording to finalize, then try again.");
+			"Settings cannot be changed while a save is active or waiting to resume. "
+			"Wait for the current save to finalize, then try again.");
 		return;
 	}
 
@@ -311,29 +511,17 @@ static void crr_open_settings(void *)
 	blog(LOG_INFO, "[CRR] Settings saved and encoding pipeline restarted");
 }
 
-static void crr_hotkey(void *, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+static void crr_save_hotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
 {
-	if (!pressed || !g_output || !g_output->pipeline)
+	if (!pressed)
 		return;
+	crr_toggle_saving(static_cast<CrrOutput *>(data));
+}
 
-	crr::CapturePipeline *pipeline = g_output->pipeline;
-	switch (pipeline->state())
-	{
-	case crr::State::Buffering:
-		pipeline->start_recording();
-		break;
-	case crr::State::Recording:
-		pipeline->stop_recording();
-		break;
-	case crr::State::Grace:
-		pipeline->resume_recording();
-		break;
-	case crr::State::Finalizing:
-	case crr::State::Error:
-		blog(LOG_WARNING, "[CRR] Hotkey ignored while state is %s",
-		     pipeline->status().c_str());
-		break;
-	}
+static void crr_buffer_hotkey(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+{
+	if (pressed)
+		crr_toggle_buffer(static_cast<CrrOutput *>(data));
 }
 
 OBS_DECLARE_MODULE()
@@ -357,11 +545,6 @@ bool obs_module_load(void)
 	info.encoded_audio_codecs = "aac";
 	obs_register_output(&info);
 
-	obs_hotkey_id hotkey = obs_hotkey_register_frontend(
-		"crr.toggle_recording",
-		"CRR: Start/Stop/Resume recording",
-		crr_hotkey,
-		nullptr);
 	obs_frontend_add_tools_menu_item(
 		"CRR Settings...", crr_open_settings, nullptr);
 
@@ -377,18 +560,45 @@ bool obs_module_load(void)
 		blog(LOG_ERROR, "[CRR] Failed to create internal output");
 		return false;
 	}
-	if (!obs_output_start(output))
+	if (!g_output || !crr_create_dock(g_output))
 	{
-		blog(LOG_ERROR, "[CRR] Failed to start continuous encoding pipeline");
+		blog(LOG_ERROR, "[CRR] Failed to create the CRR Controls dock");
 		obs_output_release(output);
 		return false;
 	}
 
-	if (g_output)
-		g_output->hotkey = hotkey;
+	obs_hotkey_id buffer_hotkey = obs_hotkey_register_frontend(
+		"crr.toggle_buffer",
+		"CRR: Start/Stop RAM pre-buffer",
+		crr_buffer_hotkey,
+		g_output);
+	obs_hotkey_id save_hotkey = obs_hotkey_register_frontend(
+		"crr.toggle_recording",
+		"CRR: Start/Stop/Resume saving",
+		crr_save_hotkey,
+		g_output);
+	if (buffer_hotkey == OBS_INVALID_HOTKEY_ID ||
+	    save_hotkey == OBS_INVALID_HOTKEY_ID)
+	{
+		blog(LOG_ERROR, "[CRR] Failed to register CRR hotkeys");
+		if (buffer_hotkey != OBS_INVALID_HOTKEY_ID)
+			obs_hotkey_unregister(buffer_hotkey);
+		if (save_hotkey != OBS_INVALID_HOTKEY_ID)
+			obs_hotkey_unregister(save_hotkey);
+		if (g_output->refresh_timer)
+			g_output->refresh_timer->stop();
+		obs_frontend_remove_dock("crr-controls");
+		obs_output_release(output);
+		return false;
+	}
+
+	g_output->buffer_hotkey = buffer_hotkey;
+	g_output->save_hotkey = save_hotkey;
 	blog(LOG_INFO,
-	     "[CRR] Continuous Replay Recorder loaded (hotkey 0x%llx)",
-	     static_cast<unsigned long long>(hotkey));
+	     "[CRR] Continuous Replay Recorder loaded with buffer and save hotkeys "
+	     "(buffer 0x%llx, save 0x%llx)",
+	     static_cast<unsigned long long>(buffer_hotkey),
+	     static_cast<unsigned long long>(save_hotkey));
 	return true;
 }
 
@@ -396,8 +606,15 @@ void obs_module_unload(void)
 {
 	if (g_output)
 	{
-		if (g_output->hotkey != OBS_INVALID_HOTKEY_ID)
-			obs_hotkey_unregister(g_output->hotkey);
+		if (g_output->refresh_timer)
+			g_output->refresh_timer->stop();
+		if (g_output->buffer_hotkey != OBS_INVALID_HOTKEY_ID)
+			obs_hotkey_unregister(g_output->buffer_hotkey);
+		if (g_output->save_hotkey != OBS_INVALID_HOTKEY_ID)
+			obs_hotkey_unregister(g_output->save_hotkey);
+		obs_frontend_remove_dock("crr-controls");
+		if (g_output->output && obs_output_active(g_output->output))
+			obs_output_stop(g_output->output);
 		obs_output_release(g_output->output);
 	}
 }

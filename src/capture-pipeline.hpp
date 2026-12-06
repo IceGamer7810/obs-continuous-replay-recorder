@@ -29,6 +29,12 @@ public:
 	bool resume_recording();
 	State state() const;
 	std::string status() const;
+	bool buffer_enabled() const;
+	bool can_start_recording() const;
+	double buffered_seconds() const;
+	double pre_buffer_seconds() const;
+	bool needs_output_stop() const;
+	bool set_buffer_enabled(bool enabled);
 	size_t buffered_packets() const;
 
 	void set_output(obs_output_t *output) { output_ = output; }
@@ -39,6 +45,7 @@ private:
 	void process_packet(const Packet &packet);
 	void timer_loop();
 	void log_status(const char *message) const;
+	void set_status(std::string status);
 
 	Settings settings_;
 	obs_output_t *output_ = nullptr;
@@ -52,6 +59,7 @@ private:
 	std::condition_variable queue_cv_;
 	std::atomic<bool> running_{false};
 	std::atomic<bool> stop_requested_{false};
+	std::atomic<bool> buffer_enabled_{false};
 	std::thread worker_;
 	std::thread timer_;
 	std::atomic<bool> has_error_{false};
