@@ -8,12 +8,47 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(CTest)
 
-find_package(PkgConfig REQUIRED)
+add_library(crr-ffmpeg INTERFACE)
 
-pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
-	libavformat
-	libavcodec
-	libavutil)
+if(WIN32)
+	find_path(FFMPEG_INCLUDE_DIR
+		NAMES libavformat/avformat.h
+		HINTS
+			"${FFMPEG_ROOT}"
+			"$ENV{FFMPEG_ROOT}"
+			${CMAKE_PREFIX_PATH}
+		PATH_SUFFIXES include)
+	foreach(component IN ITEMS avformat avcodec avutil)
+		string(TOUPPER "${component}" component_upper)
+		find_library(FFMPEG_${component_upper}_LIBRARY
+			NAMES "${component}"
+			HINTS
+				"${FFMPEG_ROOT}"
+				"$ENV{FFMPEG_ROOT}"
+				${CMAKE_PREFIX_PATH}
+			PATH_SUFFIXES lib)
+		if(NOT FFMPEG_${component_upper}_LIBRARY)
+			message(FATAL_ERROR
+				"FFmpeg library ${component} was not found. Set FFMPEG_ROOT or "
+				"CMAKE_PREFIX_PATH to an FFmpeg development package.")
+		endif()
+		target_link_libraries(crr-ffmpeg INTERFACE
+			"${FFMPEG_${component_upper}_LIBRARY}")
+	endforeach()
+	if(NOT FFMPEG_INCLUDE_DIR)
+		message(FATAL_ERROR
+			"FFmpeg headers were not found. Set FFMPEG_ROOT or CMAKE_PREFIX_PATH "
+			"to an FFmpeg development package.")
+	endif()
+	target_include_directories(crr-ffmpeg INTERFACE "${FFMPEG_INCLUDE_DIR}")
+else()
+	find_package(PkgConfig REQUIRED)
+	pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
+		libavformat
+		libavcodec
+		libavutil)
+	target_link_libraries(crr-ffmpeg INTERFACE PkgConfig::FFMPEG)
+endif()
 
 # libobs is supplied by the OBS SDK on Windows/macOS.  On Linux, libobs and
 # headers are commonly available through distro packages.
@@ -22,6 +57,8 @@ find_path(LIBOBS_INCLUDE_DIR
 	HINTS
 		"$ENV{OBS_SDK_DIR}/include"
 		"$ENV{OBS_INCLUDE_DIR}"
+		"${OBS_SDK_DIR}/include"
+		"${OBS_SDK_DIR}/libobs"
 		"$ENV{QTDIR}/include"
 	PATH_SUFFIXES obs)
 
@@ -39,12 +76,17 @@ if(NOT LIBOBS_INCLUDE_DIR)
 endif()
 
 if(NOT LIBOBS_LIBRARY)
-	# Linux distros expose libobs through pkg-config.
-	pkg_check_modules(LIBOBS QUIET obs libobs)
-	if(NOT LIBOBS_FOUND)
+	if(WIN32)
 		message(FATAL_ERROR
-			"libobs not found. Install the OBS development package or set "
-			"OBS_SDK_DIR/OBS_LIB_DIR.")
+			"libobs import library not found. Set LIBOBS_LIBRARY to obs.lib.")
+	else()
+		# Linux distros expose libobs through pkg-config.
+		pkg_check_modules(LIBOBS QUIET IMPORTED_TARGET obs libobs)
+		if(NOT LIBOBS_FOUND)
+			message(FATAL_ERROR
+				"libobs not found. Install the OBS development package or set "
+				"OBS_SDK_DIR/OBS_LIB_DIR.")
+		endif()
 	endif()
 endif()
 
@@ -62,16 +104,27 @@ set_target_properties(obs-continuous-replay-recorder PROPERTIES
 target_include_directories(obs-continuous-replay-recorder PRIVATE
 	src
 	"${LIBOBS_INCLUDE_DIR}"
-	"${LIBOBS_INCLUDE_DIR}/obs")
+	"${LIBOBS_INCLUDE_DIR}/obs"
+	"${OBS_GENERATED_INCLUDE_DIR}"
+	"${OBS_FRONTEND_API_INCLUDE_DIR}")
 
 if(LIBOBS_LIBRARY)
 	target_link_libraries(obs-continuous-replay-recorder PRIVATE
 		"${LIBOBS_LIBRARY}"
-		PkgConfig::FFMPEG)
+		crr-ffmpeg)
 else()
 	target_link_libraries(obs-continuous-replay-recorder PRIVATE
 		PkgConfig::LIBOBS
-		PkgConfig::FFMPEG)
+		crr-ffmpeg)
+endif()
+
+if(OBS_FRONTEND_API_LIBRARY)
+	target_link_libraries(obs-continuous-replay-recorder PRIVATE
+		"${OBS_FRONTEND_API_LIBRARY}")
+elseif(WIN32)
+	message(FATAL_ERROR
+		"OBS frontend API import library was not found. Set "
+		"OBS_FRONTEND_API_LIBRARY to obs-frontend-api.lib.")
 endif()
 
 if(WIN32)
@@ -95,7 +148,7 @@ if(BUILD_TESTING)
 		tests/mux-tests.cpp
 		src/muxer.cpp)
 	target_include_directories(crr-mux-tests PRIVATE src)
-	target_link_libraries(crr-mux-tests PRIVATE PkgConfig::FFMPEG)
+	target_link_libraries(crr-mux-tests PRIVATE crr-ffmpeg)
 	if(FFPROBE_EXECUTABLE)
 		target_compile_definitions(crr-mux-tests PRIVATE
 			FFPROBE_PATH="${FFPROBE_EXECUTABLE}")

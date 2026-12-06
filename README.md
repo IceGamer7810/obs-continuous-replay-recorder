@@ -109,14 +109,26 @@ The exact OBS plugin directory on your distribution may differ. Common paths:
 
 ## Windows 11 x64 build
 
-1. Install OBS Studio and the matching OBS 33.0.3 development SDK/headers.
-2. Install FFmpeg development libraries or build FFmpeg as static/shared libraries.
-3. Set `OBS_SDK_DIR` to the SDK root, or set `OBS_INCLUDE_DIR` and `OBS_LIB_DIR`.
-4. Configure:
+The Windows CI job checks out OBS Studio 33.0.3, uses OBS's pinned Windows
+dependency packages, builds the matching `libobs` and frontend API import
+libraries, then builds and tests CRR. Download the `crr-windows-x64` artifact
+from the successful **Build and test** workflow run to get
+`obs-continuous-replay-recorder.dll`.
+
+For a local build, provide the matching OBS source/build SDK and FFmpeg import
+libraries. Set `LIBOBS_INCLUDE_DIR`, `OBS_GENERATED_INCLUDE_DIR`,
+`LIBOBS_LIBRARY`, `OBS_FRONTEND_API_INCLUDE_DIR`,
+`OBS_FRONTEND_API_LIBRARY`, and `CMAKE_PREFIX_PATH` to their corresponding
+paths. Then configure:
 
 ```powershell
 cmake -S . -B build -A x64 `
-  -DOBS_SDK_DIR="C:\obs-studio-sdk" `
+  -DLIBOBS_INCLUDE_DIR="C:\obs-studio\libobs" `
+  -DOBS_GENERATED_INCLUDE_DIR="C:\obs-studio\build_x64\libobs\config" `
+  -DLIBOBS_LIBRARY="C:\obs-studio\build_x64\libobs\Release\obs.lib" `
+  -DOBS_FRONTEND_API_INCLUDE_DIR="C:\obs-studio\frontend\api" `
+  -DOBS_FRONTEND_API_LIBRARY="C:\obs-studio\build_x64\frontend\api\Release\obs-frontend-api.lib" `
+  -DCMAKE_PREFIX_PATH="C:\obs-studio\.deps\obs-deps-2026-10-23-x64" `
   -DBUILD_TESTING=ON
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure

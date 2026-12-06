@@ -19,13 +19,46 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
   windows:
-    runs-on: windows-2022
+    runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@v4
+      - name: Check out matching OBS SDK
+        uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-studio
+          ref: 33.0.3
+          path: obs-sdk
+          submodules: recursive
       - name: Configure
-        run: cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOBS_SDK_DIR="$env:OBS_SDK_DIR"
+        shell: pwsh
+        run: |
+          cmake --preset windows-ci-x64 -S obs-sdk -DENABLE_BROWSER=OFF -DENABLE_FRONTEND=OFF -DENABLE_SCRIPTING=OFF
+      - name: Build OBS SDK libraries
+        shell: pwsh
+        run: cmake --build obs-sdk/build_x64 --config Release --target libobs obs-frontend-api --parallel 2
+      - name: Configure CRR
+        shell: pwsh
+        run: |
+          $depsPath = Resolve-Path (Get-ChildItem obs-sdk/.deps -Directory -Filter 'obs-deps-*' |
+            Where-Object { $_.Name -notlike 'obs-deps-qt6-*' } |
+            Select-Object -First 1).FullName
+          cmake -S . -B build-windows -A x64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON `
+            -DLIBOBS_INCLUDE_DIR="$PWD/obs-sdk/libobs" `
+            -DOBS_GENERATED_INCLUDE_DIR="$PWD/obs-sdk/build_x64/libobs/config" `
+            -DLIBOBS_LIBRARY="$PWD/obs-sdk/build_x64/libobs/Release/obs.lib" `
+            -DOBS_FRONTEND_API_INCLUDE_DIR="$PWD/obs-sdk/frontend/api" `
+            -DOBS_FRONTEND_API_LIBRARY="$PWD/obs-sdk/build_x64/frontend/api/Release/obs-frontend-api.lib" `
+            -DCMAKE_PREFIX_PATH="$depsPath"
       - name: Build
-        run: cmake --build build --config Release --parallel 2
+        run: cmake --build build-windows --config Release --parallel 2
+      - name: Test
+        run: ctest --test-dir build-windows -C Release --output-on-failure
+      - name: Upload Windows plugin
+        uses: actions/upload-artifact@v4
+        with:
+          name: crr-windows-x64
+          path: build-windows/Release/obs-continuous-replay-recorder.dll
+          if-no-files-found: error
 
   macos:
     runs-on: macos-14
