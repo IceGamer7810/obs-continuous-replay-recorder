@@ -1,4 +1,5 @@
 # Continuous Replay Recorder (CRR)
+## GENERATIVE AI WAS USED!
 
 Continuous Replay Recorder is an OBS Studio plugin that continuously encodes the active OBS program
 output, keeps a bounded pre-recording buffer in RAM, and writes one Matroska (`.mkv`) file with an
