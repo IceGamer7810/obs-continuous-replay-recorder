@@ -34,10 +34,10 @@ bool CapturePipeline::create_encoders()
 {
 	if (!output_)
 		return false;
-	if (!settings_.recording_config_error.empty())
+	if (!settings_.encoder_config_error.empty())
 	{
-		set_status(settings_.recording_config_error);
-		blog(LOG_ERROR, "[CRR] %s", settings_.recording_config_error.c_str());
+		set_status(settings_.encoder_config_error);
+		blog(LOG_ERROR, "[CRR] %s", settings_.encoder_config_error.c_str());
 		has_error_.store(true);
 		return false;
 	}
@@ -320,9 +320,9 @@ bool CapturePipeline::begin_recording()
 	const std::string path = SettingsManager::make_filename(settings_);
 	if (path.empty())
 	{
-		set_status(settings_.recording_config_error.empty()
+		set_status(settings_.recording_output_error.empty()
 				   ? "OBS recording output configuration is invalid"
-				   : settings_.recording_config_error);
+				   : settings_.recording_output_error);
 		blog(LOG_ERROR, "[CRR] %s", status().c_str());
 		has_error_.store(true);
 		return false;

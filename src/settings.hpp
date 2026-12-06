@@ -22,7 +22,8 @@ struct Settings {
 	std::string audio_encoder_id;
 	std::string audio_encoder_settings = "{}";
 	std::string audio_codec;
-	std::string recording_config_error;
+	std::string encoder_config_error;
+	std::string recording_output_error;
 	std::string file_extension = "mkv";
 	uint32_t video_scale_width = 0;
 	uint32_t video_scale_height = 0;

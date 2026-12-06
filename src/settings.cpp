@@ -62,8 +62,8 @@ std::string audio_encoder_for_codec(const char *codec)
 
 void set_error(Settings &settings, const std::string &message)
 {
-	if (settings.recording_config_error.empty())
-		settings.recording_config_error = message;
+	if (settings.encoder_config_error.empty())
+		settings.encoder_config_error = message;
 }
 
 size_t first_audio_track(uint64_t tracks)
@@ -271,7 +271,7 @@ Settings SettingsManager::load_profile()
 	}
 	if (!profile)
 	{
-		settings.recording_config_error =
+		settings.encoder_config_error =
 			"OBS's active recording profile is unavailable.";
 		return settings;
 	}
@@ -327,7 +327,8 @@ Settings SettingsManager::load_profile()
 	if (output_directory && *output_directory)
 		settings.output_directory = output_directory;
 	else
-		set_error(settings, "OBS's recording output directory is not configured.");
+		settings.recording_output_error =
+			"OBS's recording output directory is not configured.";
 
 	char *profile_path = obs_frontend_get_current_profile_path();
 	const std::filesystem::path profile_directory(
@@ -436,7 +437,7 @@ void SettingsManager::validate(Settings &settings)
 
 std::string SettingsManager::make_filename(const Settings &settings)
 {
-	if (!settings.recording_config_error.empty() ||
+	if (!settings.recording_output_error.empty() ||
 	    settings.output_directory.empty() || settings.filename_format.empty())
 		return {};
 

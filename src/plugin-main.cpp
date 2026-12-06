@@ -40,6 +40,8 @@ struct CrrOutput {
 	bool native_replay_buffer_available = false;
 	bool native_controls_hidden = false;
 	bool hide_obs_replay_buffer_controls = false;
+	std::string buffer_start_error;
+	std::string save_action_error;
 };
 
 static CrrOutput *g_output = nullptr;
@@ -187,16 +189,32 @@ static void crr_update_controls(CrrOutput *context)
 		obs_output_stop(context->output);
 	}
 
-	context->buffer_button->setText(buffering
-		? "Stop CRR Buffering"
-		: "Start CRR Buffering");
+	const bool start_failed = state == crr::State::Stopped &&
+				  !context->buffer_start_error.empty();
+	context->buffer_button->setText(start_failed
+		? "CRR Buffer Failed"
+		: (buffering ? "Stop CRR Buffering" : "Start CRR Buffering"));
 	context->buffer_button->setEnabled(
 		state != crr::State::Finalizing && state != crr::State::Error);
-	context->buffer_button->setStyleSheet(buffering
-		? "QPushButton { background-color: #2878c8; color: white; "
-		  "font-weight: bold; padding: 8px; }"
-		: "QPushButton { background-color: #555b63; color: white; padding: 8px; }");
+	if (start_failed)
+	{
+		context->buffer_button->setStyleSheet(
+			"QPushButton { background-color: #a83232; color: white; "
+			"font-weight: bold; padding: 8px; }");
+		context->buffer_button->setToolTip(
+			QString::fromStdString(context->buffer_start_error));
+	}
+	else
+	{
+		context->buffer_button->setStyleSheet(buffering
+			? "QPushButton { background-color: #2878c8; color: white; "
+			  "font-weight: bold; padding: 8px; }"
+			: "QPushButton { background-color: #555b63; color: white; padding: 8px; }");
+		context->buffer_button->setToolTip({});
+	}
 
+	const bool save_failed = !context->save_action_error.empty() &&
+				 !saving && !grace;
 	if (saving)
 	{
 		context->save_button->setText("Stop CRR Buffer");
@@ -211,11 +229,21 @@ static void crr_update_controls(CrrOutput *context)
 			"QPushButton { background-color: #d29a00; color: black; "
 			"font-weight: bold; padding: 8px; }");
 	}
+	else if (save_failed)
+	{
+		context->save_button->setText("CRR Save Failed");
+		context->save_button->setStyleSheet(
+			"QPushButton { background-color: #a83232; color: white; "
+			"font-weight: bold; padding: 8px; }");
+		context->save_button->setToolTip(
+			QString::fromStdString(context->save_action_error));
+	}
 	else
 	{
 		context->save_button->setText("Start CRR Buffer");
 		context->save_button->setStyleSheet(
 			"QPushButton { background-color: #555b63; color: white; padding: 8px; }");
+		context->save_button->setToolTip({});
 	}
 
 	const bool save_action_available = saving || grace || buffering;
@@ -230,8 +258,29 @@ static void crr_toggle_buffer(CrrOutput *context)
 	CapturePipeline *pipeline = context->pipeline;
 	if (pipeline->state() == crr::State::Stopped)
 	{
+		if (obs_output_active(context->output))
+			obs_output_stop(context->output);
+		pipeline->stop();
+		delete pipeline;
+		context->pipeline = new CapturePipeline(
+			crr::SettingsManager::load_profile());
+		context->pipeline->set_output(context->output);
+		context->buffer_start_error.clear();
+		context->buffer_button->setText("Starting CRR Buffer...");
+		context->buffer_button->setStyleSheet(
+			"QPushButton { background-color: #2878c8; color: white; "
+			"font-weight: bold; padding: 8px; }");
+		context->buffer_button->setEnabled(false);
+		context->buffer_button->repaint();
 		if (!obs_output_start(context->output))
+		{
+			if (context->buffer_start_error.empty())
+				context->buffer_start_error =
+					context->pipeline->status() == "Stopped"
+						? "OBS refused to start the CRR output. Check the OBS log."
+						: context->pipeline->status();
 			blog(LOG_ERROR, "[CRR] Could not start the RAM pre-buffer");
+		}
 	}
 	else if (pipeline->buffer_enabled())
 	{
@@ -255,18 +304,22 @@ static void crr_toggle_saving(CrrOutput *context)
 		return;
 
 	CapturePipeline *pipeline = context->pipeline;
+	bool action_failed = false;
 	switch (pipeline->state())
 	{
 	case crr::State::Buffering:
 		if (!pipeline->start_recording())
+		{
+			action_failed = true;
 			blog(LOG_WARNING,
 			     "[CRR] Saving could not be started; ensure the CRR pre-buffer is running");
+		}
 		break;
 	case crr::State::Recording:
-		pipeline->stop_recording();
+		action_failed = !pipeline->stop_recording();
 		break;
 	case crr::State::Grace:
-		pipeline->resume_recording();
+		action_failed = !pipeline->resume_recording();
 		break;
 	case crr::State::Stopped:
 		blog(LOG_WARNING, "[CRR] Start the RAM pre-buffer before starting a save");
@@ -277,6 +330,10 @@ static void crr_toggle_saving(CrrOutput *context)
 		     pipeline->status().c_str());
 		break;
 	}
+	if (action_failed)
+		context->save_action_error = pipeline->status();
+	else
+		context->save_action_error.clear();
 	crr_update_controls(context);
 }
 
@@ -362,12 +419,16 @@ static bool crr_output_start(void *data)
 	auto *context = static_cast<CrrOutput *>(data);
 	if (!context || !context->pipeline)
 		return false;
-	crr::Settings settings = crr::SettingsManager::load_profile();
-	context->pipeline->stop();
-	delete context->pipeline;
-	context->pipeline = new CapturePipeline(settings);
-	context->pipeline->set_output(context->output);
-	return context->pipeline->start();
+	if (!context->pipeline->start())
+	{
+		context->buffer_start_error = context->pipeline->status();
+		if (context->buffer_start_error.empty())
+			context->buffer_start_error =
+				"CRR could not start its encoded capture. Check the OBS log.";
+		return false;
+	}
+	context->buffer_start_error.clear();
+	return true;
 }
 
 static void crr_output_stop(void *data, uint64_t)

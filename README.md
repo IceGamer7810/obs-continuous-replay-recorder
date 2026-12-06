@@ -47,7 +47,9 @@ buttons:
   keyframe is available.
 
 The save button is gray while idle, blue while writing a file, and yellow during the grace period.
-The pre-buffer button is blue while buffering and gray while off.
+The pre-buffer button is blue while buffering and gray while off. During startup it shows a blue
+starting state; if OBS rejects startup, it stays red and its tooltip explains the failure.
+If saving cannot start, the save button likewise turns red and shows the reason in its tooltip.
 
 In **Tools → CRR Settings...**, the button location can be switched independently between the
 separate **CRR Controls** dock and OBS's built-in **Controls** dock. A second independent option
